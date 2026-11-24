@@ -1,0 +1,10 @@
+{
+  "id": "nsh-ghostty",
+  "name": "nsh-ghostty",
+  "author": "southorange",
+  "description": "An nshm: install with nsh add nsh-ghostty. Ghostty's official libghostty-vt 1.0.1 terminal engine for Native Shell with a 2-draw-call wgpu GPU renderer (Metal/Vulkan/DX12), binary GHFR GPU frame packets + C-ABI + WebGL2/Mini-Program adapters for HarmonyOS and WeChat/Alipay Mini-Programs, a drop-in <GhosttyProvider> for nsh/base <Terminal>, and headless GhosttySession scripting.",
+  "category": "component",
+  "source": "https://github.com/southorange/nsh-ghostty",
+  "website": "https://github.com/southorange/nsh-ghostty",
+  "publishedAt": "2026-11-24T00:00:00Z"
+}

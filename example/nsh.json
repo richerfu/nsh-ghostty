@@ -1,0 +1,19 @@
+{
+  "name": "nsh-ghostty example",
+  "id": "dev.nshghostty.example",
+  "version": "0.1.0",
+  "build": 1,
+  "window": {
+    "title": "nsh-ghostty",
+    "defaultSize": {
+      "width": 1100,
+      "height": 720
+    }
+  },
+  "rust": "..",
+  "resolve": {
+    "alias": {
+      "nsh-ghostty": "../src/index.ts"
+    }
+  }
+}

@@ -7,9 +7,11 @@ import {
   GhosttyTerminal,
   resolveTerminalTheme,
   TerminalTouchBar,
+  type CustomThemeConfig,
   type ResolvedTerminalThemeName,
 } from "nsh-ghostty";
 import {
+  buildKittyBadgeApc,
   runHarmonyPerfSuite,
   type HarmonyPerfReport,
 } from "./Benchmark";
@@ -24,6 +26,30 @@ const THEMES: readonly { id: ResolvedTerminalThemeName; short: string }[] = [
   { id: "gruvbox-dark", short: "Gruvbox" },
 ];
 
+const CUSTOM_CYBER_THEME: CustomThemeConfig = {
+  background: "#13111c",
+  foreground: "#f4f0ff",
+  cursor: "#ff79c6",
+  selectionBackground: "#3b2f5c",
+  palette: {
+    "1": "#ff6b9d",
+    "2": "#50fa7b",
+    "4": "#8be9fd",
+    "6": "#bd93f9",
+  },
+};
+
+const CRT_POST_PROCESS_WGSL = `
+fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32> {
+    let scan = 0.92 + 0.08 * sin(uv.y * 960.0 + time * 1.5);
+    let centered = uv * 2.0 - vec2<f32>(1.0, 1.0);
+    let vig = clamp(1.0 - dot(centered, centered) * 0.14, 0.72, 1.0);
+    let tint = vec3<f32>(1.02, 1.0, 0.97);
+    let rgb = clamp(color.rgb * scan * vig * tint, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(rgb, color.a);
+}
+`;
+
 const ESC = "\x1b";
 const CSI = `${ESC}[`;
 const OSC = `${ESC}]`;
@@ -32,6 +58,7 @@ const BEL = "\x07";
 function welcomeBanner(platformLabel: string): string {
   const backend = `${Ghostty.backend()} (${Ghostty.version()})`;
   const gpu = Ghostty.gpuBackend();
+  const kittyBadge = buildKittyBadgeApc(4, 2);
   const gradient = Array.from({ length: 24 }, (_, i) => {
     const r = Math.round(90 + (i / 23) * 140);
     const g = Math.round(160 + Math.sin(i * 0.25) * 60);
@@ -40,17 +67,21 @@ function welcomeBanner(platformLabel: string): string {
   }).join("");
 
   return [
-    `${OSC}2;nsh-ghostty · HarmonyOS${BEL}`,
+    `${OSC}2;nsh-ghostty · HarmonyOS 120Hz GPU${BEL}`,
     `${OSC}7;file://harmonyos/workspace/nsh-ghostty/examples/harmonyos${BEL}`,
     "",
     `  ${CSI}1;36m👻 nsh-ghostty${CSI}0m ${CSI}90m×${CSI}0m ${CSI}1;35mHarmonyOS (${platformLabel})${CSI}0m`,
     `  ${CSI}90mVT Engine : ${CSI}0m${CSI}32m${backend}${CSI}0m`,
-    `  ${CSI}90mGPU Wire  : ${CSI}0m${CSI}36m${gpu} · GHFR v1${CSI}0m`,
-    `  ${CSI}90mCJK/Emoji : ${CSI}0m鸿蒙终端渲染引擎 · 全角对齐测试 🚀🔥✨`,
-    `  ${gradient}${CSI}0m`,
-    `  ${CSI}90mTap ${CSI}1;33mRun Perf Suite${CSI}0;90m to benchmark VT, 120f animation, GHFR & reflow on-device.${CSI}0m`,
+    `  ${CSI}90mGPU Wire  : ${CSI}0m${CSI}36m${gpu} · GHFR v2 · 120Hz${CSI}0m`,
+    `  ${CSI}90mEmoji/CJK : ${CSI}0m鸿蒙终端渲染引擎 · 🎨 🚀 🔥 ✨`,
+    `  ${CSI}90mLigatures : ${CSI}0m${CSI}36m-> => != === <= >= |> ::${CSI}0m`,
+    `  ${CSI}90mAuto Link : ${CSI}0mhttps://github.com/richerfu/nsh-ghostty · native/src/engine.rs:42:5`,
+    `  ${CSI}90mKitty Img : ${CSI}0m${kittyBadge}  ${CSI}32m24×24 RGBA Pass-3 GPU Image${CSI}0m`,
     "",
-    `${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ `,
+    `  ${gradient}${CSI}0m`,
+    `  ${CSI}90mTap ${CSI}1;33mRun Perf Suite${CSI}0;90m for 120Hz GPU perf, or toggle ${CSI}1;35mCRT${CSI}0;90m / ${CSI}1;36mCustom Theme${CSI}0;90m.${CSI}0m`,
+    "",
+    `${OSC}133;A${BEL}${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ ${OSC}133;B${BEL}`,
   ].join("\r\n");
 }
 
@@ -114,11 +145,14 @@ function App() {
   const providerTitle = signal("nsh/base Terminal");
   const providerSize = signal({ cols: 80, rows: 24 });
   const inputEchoLine = signal("");
+  const crtEnabled = signal(false);
+  const customThemeActive = signal(false);
 
   const controller = createTerminalController({
     theme: "tokyo-night",
     renderer: "auto",
     fontSize: 13,
+    ligatures: true,
   });
 
   const palette = () => resolveTerminalTheme(controller.theme(), colorScheme());
@@ -136,7 +170,6 @@ function App() {
     }
   };
 
-  // Seed initial welcome screen immediately (controller buffers until mounted).
   controller.write(welcomeBanner(platformLabel()));
 
   const handleInputData = (data: string) => {
@@ -144,7 +177,7 @@ function App() {
     if (data === "\r" || data === "\n") {
       const cmd = inputEchoLine().trim();
       inputEchoLine.set("");
-      writeActive("\r\n");
+      writeActive(`\r\n${OSC}133;C${BEL}`);
       if (cmd === "perf") {
         void runPerf();
         return;
@@ -155,21 +188,21 @@ function App() {
         writeActive(`${CSI}36mecho:${CSI}0m ${cmd}\r\n`);
       }
       writeActive(
-        `${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ `,
+        `${OSC}133;D;0${BEL}${OSC}133;A${BEL}${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ ${OSC}133;B${BEL}`,
       );
       return;
     }
     if (data === "\x03") {
       inputEchoLine.set("");
       writeActive(
-        `^C\r\n${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ `,
+        `^C\r\n${OSC}133;A${BEL}${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ ${OSC}133;B${BEL}`,
       );
       lastEvent.set("Key: Ctrl+C");
       return;
     }
     if (data === "\x0c") {
       writeActive(
-        `${CSI}2J${CSI}H${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ ${inputEchoLine()}`,
+        `${CSI}2J${CSI}H${OSC}133;A${BEL}${CSI}1;32mharmony@ghostty${CSI}0m:${CSI}1;34m~/nsh-ghostty${CSI}0m$ ${OSC}133;B${BEL}${inputEchoLine()}`,
       );
       lastEvent.set("Key: Ctrl+L");
       return;
@@ -201,7 +234,7 @@ function App() {
     }
     runningPerf.set(true);
     perfStage.set("Starting...");
-    lastEvent.set("Running HarmonyOS perf regression...");
+    lastEvent.set("Running HarmonyOS 120Hz GPU regression...");
     try {
       const report = await runHarmonyPerfSuite({
         controller,
@@ -212,7 +245,7 @@ function App() {
       perfStage.set(report.status === "PASS" ? "PASS" : "FAIL");
       lastEvent.set(
         report.status === "PASS"
-          ? `Perf PASS: ${fmt(report.vtThroughputMBps)} MB/s · ${fmt(report.animFps)} FPS (${report.rendererBackend}) · GHFR ${fmt(report.ghfrAvgMs, 2)}ms`
+          ? `Perf PASS: ${fmt(report.vtThroughputMBps)} MB/s · ${fmt(report.animFps)} FPS (${report.rendererBackend}) · GHFR v${report.ghfrVersion} ${fmt(report.ghfrAvgMs, 2)}ms`
           : `Perf FAIL: ${report.error ?? "unknown error"}`,
       );
     } finally {
@@ -221,16 +254,20 @@ function App() {
   };
 
   const runColorsDemo = () => {
+    const kittyBadge = buildKittyBadgeApc(4, 2);
     const rows = [
       "",
-      `${CSI}1;36mTrueColor + SGR Underlines (HarmonyOS Canvas / GPU)${CSI}0m`,
-      `  ${CSI}1mBold${CSI}0m  ${CSI}2mFaint${CSI}0m  ${CSI}3mItalic${CSI}0m  ${CSI}7mInverse${CSI}0m  ${CSI}9mStrike${CSI}0m  ${CSI}53mOverline${CSI}0m`,
+      `${OSC}133;A${BEL}${CSI}1;36mTrueColor + Emoji + Ligatures + Kitty Graphics${CSI}0m${OSC}133;B${BEL}`,
+      `${OSC}133;C${BEL}  ${CSI}1mBold${CSI}0m  ${CSI}2mFaint${CSI}0m  ${CSI}3mItalic${CSI}0m  ${CSI}7mInverse${CSI}0m  ${CSI}9mStrike${CSI}0m  ${CSI}53mOverline${CSI}0m`,
       `  ${CSI}4:1mSingle${CSI}0m  ${CSI}4:2mDouble${CSI}0m  ${CSI}4:3;58;2;247;118;142mCurly Wave${CSI}0m  ${CSI}4:4;58;2;125;207;255mDotted${CSI}0m  ${CSI}4:5;58;2;158;206;106mDashed${CSI}0m`,
-      `  鸿蒙系统 HarmonyOS NEXT · 宽字符网格对齐测试 · ターミナル · 터미널 🎉`,
+      `  Color Emoji : 🎨 🚀 🔥 ✨ 👻  ·  Ligatures : ${CSI}36m-> => != === <= >= |> ::${CSI}0m`,
+      `  Auto Links  : https://github.com/richerfu/nsh-ghostty · native/src/gpu/wgpu_renderer.rs:1:1`,
+      `  Kitty Image : ${kittyBadge}  ${CSI}32m24×24 RGBA GPU texture${CSI}0m`,
       "",
+      `${OSC}133;D;0${BEL}`,
     ];
     writeActive(rows.join("\r\n"));
-    lastEvent.set("Rendered TrueColor + SGR + CJK showcase");
+    lastEvent.set("Rendered Emoji + Ligatures + Kitty Image + Auto Links");
   };
 
   const runOscDemo = () => {
@@ -238,15 +275,18 @@ function App() {
       `${OSC}2;HarmonyOS OSC Active${BEL}` +
         `${OSC}7;file://harmonyos/data/nsh-ghostty/perf${BEL}` +
         `${OSC}9;4;1;85${BEL}` +
-        `${OSC}777;notify;nsh-ghostty;HarmonyOS OSC 0/2/7/9/52/777 verified${BEL}` +
+        `${OSC}777;notify;nsh-ghostty;HarmonyOS OSC 0/2/7/9/52/133/777 verified${BEL}` +
         `${OSC}52;c;bmNoLWdob3N0dHkgaGFybW9ueW9z${BEL}` +
         `${BEL}` +
-        `\r\n${CSI}32m✓ OSC 2 title, OSC 7 pwd, OSC 9;4 progress (85%), OSC 777 notify, OSC 52 clipboard, BEL emitted.${CSI}0m\r\n`,
+        `\r\n${OSC}133;A${BEL}${CSI}32m✓ OSC 2/7/9;4/52/133/777 + BEL emitted.${CSI}0m${OSC}133;B${BEL}\r\n`,
     );
   };
 
   const runScrollDemo = () => {
-    const lines: string[] = ["", `${CSI}1;33mGenerating 300 scrollback lines...${CSI}0m`];
+    const lines: string[] = [
+      "",
+      `${OSC}133;A${BEL}${CSI}1;33mGenerating 300 scrollback lines...${CSI}0m${OSC}133;B${BEL}`,
+    ];
     for (let i = 1; i <= 300; i++) {
       const tag = i === 150 ? " [HARMONY_NEEDLE]" : "";
       lines.push(
@@ -256,6 +296,25 @@ function App() {
     }
     writeActive(lines.join("\r\n") + "\r\n");
     lastEvent.set("Wrote 300 scrollback lines");
+  };
+
+  const toggleCrt = () => {
+    const next = !crtEnabled();
+    crtEnabled.set(next);
+    controller.setPostProcessShader(next ? CRT_POST_PROCESS_WGSL : null);
+    lastEvent.set(next ? "CRT Shader: ON (WGSL Post-Process)" : "CRT Shader: OFF");
+  };
+
+  const toggleCustomTheme = () => {
+    const next = !customThemeActive();
+    customThemeActive.set(next);
+    if (next) {
+      void controller.setCustomTheme(CUSTOM_CYBER_THEME);
+      lastEvent.set("Custom Theme: Cyber Violet");
+    } else {
+      void controller.setCustomTheme(null);
+      lastEvent.set(`Theme: ${controller.theme()}`);
+    }
   };
 
   const resetAll = () => {
@@ -279,7 +338,7 @@ function App() {
         backgroundColor: palette().surface,
       }}
     >
-      {/* Top Header: Brand, Mode Switcher, Themes (responsive wrap for phone & PC) */}
+      {/* Top Header: Brand, Mode Switcher, Themes */}
       <View
         style={{
           flexDirection: "column",
@@ -385,12 +444,15 @@ function App() {
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
           {THEMES.map((item) => {
-            const active = () => controller.theme() === item.id;
+            const active = () => !customThemeActive() && controller.theme() === item.id;
             return (
               <Button
                 testID={`theme-${item.id}`}
                 selected={active()}
-                onPress={() => controller.setTheme(item.id)}
+                onPress={() => {
+                  customThemeActive.set(false);
+                  controller.setTheme(item.id);
+                }}
                 style={{
                   paddingHorizontal: 7,
                   paddingVertical: 3,
@@ -413,6 +475,31 @@ function App() {
               </Button>
             );
           })}
+
+          <Button
+            testID="theme-custom"
+            selected={customThemeActive()}
+            onPress={toggleCustomTheme}
+            style={{
+              paddingHorizontal: 7,
+              paddingVertical: 3,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: customThemeActive() ? palette().accent : palette().border,
+              backgroundColor: customThemeActive()
+                ? palette().surfaceElevated
+                : palette().background,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 10,
+                color: customThemeActive() ? palette().accent : palette().muted,
+              }}
+            >
+              Cyber
+            </Text>
+          </Button>
         </View>
       </View>
 
@@ -465,7 +552,34 @@ function App() {
               backgroundColor: palette().surfaceElevated,
             }}
           >
-            <Text style={{ fontSize: 10, color: palette().foreground }}>Colors</Text>
+            <Text style={{ fontSize: 10, color: palette().foreground }}>GPU Showcase</Text>
+          </Button>
+
+          <Button
+            testID="btn-crt"
+            disabled={mode() !== "canvas"}
+            selected={crtEnabled()}
+            onPress={toggleCrt}
+            style={{
+              paddingHorizontal: 7,
+              paddingVertical: 3,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: crtEnabled() ? palette().accent : palette().border,
+              backgroundColor: crtEnabled()
+                ? palette().accent
+                : palette().surfaceElevated,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 10,
+                fontWeight: crtEnabled() ? "bold" : "normal",
+                color: crtEnabled() ? palette().accentText : palette().foreground,
+              }}
+            >
+              {crtEnabled() ? "CRT: ON" : "CRT"}
+            </Text>
           </Button>
 
           <Button
@@ -496,6 +610,26 @@ function App() {
             }}
           >
             <Text style={{ fontSize: 10, color: palette().foreground }}>Scroll</Text>
+          </Button>
+
+          <Button
+            testID="btn-prev-prompt"
+            disabled={mode() !== "canvas"}
+            onPress={() => {
+              void controller.jumpToPrevPrompt().then((ok) => {
+                lastEvent.set(ok ? "Jumped to previous OSC 133 prompt" : "No earlier prompt");
+              });
+            }}
+            style={{
+              paddingHorizontal: 7,
+              paddingVertical: 3,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: palette().border,
+              backgroundColor: palette().surfaceElevated,
+            }}
+          >
+            <Text style={{ fontSize: 10, color: palette().foreground }}>↑Prompt</Text>
           </Button>
 
           <Button
@@ -626,7 +760,7 @@ function App() {
         >
           <MetricCard
             testID="perf-vt"
-            label="VT Throughput + 10K Line + 5K SB"
+            label={`VT (${perfReport()!.vtBackend}) + 10K + 5K SB`}
             value={`${fmt(perfReport()!.vtThroughputMBps, 2)} MB/s`}
             sub={`10K: ${fmt(perfReport()!.longLineMs, 2)}ms · 5K SB: ${fmt(perfReport()!.scrollbackWriteMs, 1)}ms`}
             accentColor={palette().success}
@@ -648,9 +782,9 @@ function App() {
           />
           <MetricCard
             testID="perf-ghfr"
-            label="GHFR GPU Packet (Enc+Dec)"
+            label={`GHFR v${perfReport()!.ghfrVersion} GPU Packet`}
             value={`${fmt(perfReport()!.ghfrAvgMs, 3)} ms`}
-            sub={`${perfReport()!.ghfrPacketBytes} B · ${perfReport()!.ghfrQuads}q/${perfReport()!.ghfrGlyphRuns}r`}
+            sub={`${perfReport()!.ghfrPacketBytes} B · ${perfReport()!.ghfrQuads}q/${perfReport()!.ghfrGlyphRuns}r/${perfReport()!.ghfrImages}img`}
             accentColor={palette().warning}
             bg={palette().surfaceElevated}
             border={palette().border}
@@ -659,7 +793,7 @@ function App() {
           />
           <MetricCard
             testID="perf-reflow"
-            label="Touch Scroll & Resize Reflow"
+            label="Reflow · OSC133 · Links · Kitty"
             value={perfReport()!.reflowOk ? "PASS" : "FAIL"}
             sub={perfReport()!.reflowDetail}
             accentColor={perfReport()!.reflowOk ? palette().success : palette().danger}
@@ -680,7 +814,10 @@ function App() {
           scrollback={8000}
           showStatusBar
           showSearchBar
+          showContextMenu
           showTouchBar={touchBarOpen()}
+          autoDetectLinks
+          clipboardRead
           cursorStyle="block"
           cursorBlink={false}
           mouseReporting
@@ -692,6 +829,10 @@ function App() {
           }}
           onClipboardWrite={(e) => {
             lastEvent.set(`OSC 52: ${e.text}`);
+          }}
+          onClipboardRead={(e) => {
+            lastEvent.set(`OSC 52 Read (${e.location})`);
+            controller.replyClipboardRead("nsh-ghostty-harmonyos");
           }}
           onHyperlinkClick={(e) => {
             lastEvent.set(`Link: ${e.url}`);

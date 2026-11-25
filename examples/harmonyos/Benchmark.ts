@@ -8,7 +8,71 @@ import {
 const ESC = "\x1b";
 const CSI = `${ESC}[`;
 const OSC = `${ESC}]`;
+const APC = `${ESC}_`;
 const BEL = "\x07";
+const ST = `${ESC}\\`;
+
+const BASE64_CHARS =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function toBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_CHARS[(n >> 18) & 63];
+    out += BASE64_CHARS[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? BASE64_CHARS[(n >> 6) & 63] : "=";
+    out += i + 2 < bytes.length ? BASE64_CHARS[n & 63] : "=";
+  }
+  return out;
+}
+
+/** Builds a crisp 24×24 RGBA HarmonyOS × Ghostty badge encoded as a Kitty Graphics APC sequence. */
+export function buildKittyBadgeRgba(size = 24): Uint8Array {
+  const rgba = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const border = x === 0 || y === 0 || x === size - 1 || y === size - 1;
+      const dx = (x - size * 0.5) / (size * 0.42);
+      const dy = (y - size * 0.46) / (size * 0.42);
+      const inBody = dx * dx + dy * dy <= 1.0 || (y >= size * 0.46 && Math.abs(dx) <= 0.92 && y < size - 2);
+      const leftEye = Math.hypot(x - size * 0.36, y - size * 0.42) < 2.2;
+      const rightEye = Math.hypot(x - size * 0.64, y - size * 0.42) < 2.2;
+      if (border) {
+        rgba[idx] = 122;
+        rgba[idx + 1] = 162;
+        rgba[idx + 2] = 247;
+        rgba[idx + 3] = 255;
+      } else if (leftEye || rightEye) {
+        rgba[idx] = 26;
+        rgba[idx + 1] = 27;
+        rgba[idx + 2] = 38;
+        rgba[idx + 3] = 255;
+      } else if (inBody) {
+        rgba[idx] = Math.round(115 + (x / size) * 125);
+        rgba[idx + 1] = Math.round(165 + (y / size) * 75);
+        rgba[idx + 2] = Math.round(255 - (x / size) * 65);
+        rgba[idx + 3] = 255;
+      } else {
+        rgba[idx] = 30;
+        rgba[idx + 1] = 32;
+        rgba[idx + 2] = 48;
+        rgba[idx + 3] = 255;
+      }
+    }
+  }
+  return rgba;
+}
+
+export function buildKittyBadgeApc(cols = 4, rows = 2): string {
+  const size = 24;
+  const b64 = toBase64(buildKittyBadgeRgba(size));
+  return `${APC}Ga=T,f=32,s=${size},v=${size},c=${cols},r=${rows};${b64}${ST}`;
+}
 
 export interface HarmonyPerfReport {
   status: "PASS" | "FAIL";
@@ -18,7 +82,7 @@ export interface HarmonyPerfReport {
   vtVersion: string;
   gpuBackend: string;
   rendererBackend: string;
-  /** Phase 1: ANSI TrueColor + CJK/Emoji VT throughput */
+  /** Phase 1: ANSI TrueColor + CJK + Color Emoji + Ligatures VT throughput */
   vtBytes: number;
   vtMs: number;
   vtThroughputMBps: number;
@@ -46,14 +110,20 @@ export interface HarmonyPerfReport {
   animSlowFrames: number;
   writeAvgMs: number;
   writeP95Ms: number;
-  /** Phase 5: GHFR binary GPU packet encode + decode */
+  /** Phase 5: GHFR v2 binary GPU packet encode + decode (incl. Kitty Graphics image) */
   ghfrIterations: number;
   ghfrAvgMs: number;
   ghfrP95Ms: number;
+  ghfrVersion: number;
   ghfrPacketBytes: number;
   ghfrQuads: number;
   ghfrGlyphRuns: number;
-  /** Phase 6: Touch scroll & narrow/wide resize reflow */
+  ghfrImages: number;
+  /** Phase 6: Reflow + OSC 133 + Auto Links + Custom Theme */
+  osc133Ok: boolean;
+  autoLinkOk: boolean;
+  customThemeOk: boolean;
+  kittyImageOk: boolean;
   reflowOk: boolean;
   reflowDetail: string;
 }
@@ -121,7 +191,6 @@ function runRafLoop(
 
       const idx = frame;
       frame += 1;
-      // Arm next VSync BEFORE executing terminal write + repaint work.
       schedule(step);
 
       const tWork0 = nowMs();
@@ -154,9 +223,9 @@ function buildAnsiColorStream(lineCount: number): string {
     const b = (200 + i * 7) % 256;
     parts.push(
       `${CSI}38;2;${r};${g};${b}m[${String(i).padStart(4, "0")}]${CSI}0m ` +
-        `${CSI}1;36mHarmonyOS${CSI}0m ` +
+        `${CSI}1;36mHarmonyOS${CSI}0m -> => != === |> :: ` +
         `${CSI}4:3;58;2;247;118;142m终端性能回归${CSI}0m ` +
-        `fps=120.0 payload=0x${((i * 2654435761) >>> 0).toString(16).padStart(8, "0")} 🚀\r\n`,
+        `fps=120.0 payload=0x${((i * 2654435761) >>> 0).toString(16).padStart(8, "0")} 🎨🚀🔥\r\n`,
     );
   }
   return parts.join("");
@@ -175,13 +244,14 @@ function buildScrollbackBurst(lineCount: number): string {
 }
 
 /**
- * Runs the full HarmonyOS on-device performance regression suite:
- * 1. ANSI TrueColor + CJK VT throughput
+ * Runs the full HarmonyOS on-device 120Hz performance & capability regression suite:
+ * 1. ANSI TrueColor + CJK + Color Emoji + Ligatures VT throughput
  * 2. 10,000-character ultra-long single line wrap & integrity
  * 3. 5,000-line scrollback burst + full-history search
- * 4. 120-frame live `<GhosttyTerminal>` streaming + scroll animation (FPS, avg, p95)
- * 5. `GHFR` binary GPU packet encode + decode latency & O(viewport) verification
- * 6. Touch scroll & narrow/wide resize reflow check
+ * 4. Raw DisplaySync VSync clock + 120-frame live `<GhosttyTerminal>` stream
+ *    exercising Color Emoji, Ligatures, Kitty Graphics inline image & OSC 133
+ * 5. `GHFR v2` binary GPU packet encode + decode (with Kitty Graphics placement)
+ * 6. Touch scroll, resize reflow, OSC 133 prompt jump, auto URL/path link & custom theme
  */
 export async function runHarmonyPerfSuite(
   opts: BenchmarkCallbacks,
@@ -200,9 +270,9 @@ export async function runHarmonyPerfSuite(
     session.setTheme("tokyo-night", true);
 
     // -----------------------------------------------------------------------
-    // Phase 1: ANSI TrueColor + CJK/Emoji VT Throughput
+    // Phase 1: ANSI TrueColor + CJK + Color Emoji + Ligatures VT Throughput
     // -----------------------------------------------------------------------
-    onProgress?.("1/6 VT throughput (ANSI + CJK)...");
+    onProgress?.("1/6 VT throughput (ANSI + CJK + Emoji + Ligatures)...");
     const ansiStream = buildAnsiColorStream(2000);
     const vtBytes = ansiStream.length;
     const tVt0 = nowMs();
@@ -248,7 +318,7 @@ export async function runHarmonyPerfSuite(
     // -----------------------------------------------------------------------
     // Phase 4A: Raw DisplaySync / VSync Clock Probe (60 frames, zero paint)
     // -----------------------------------------------------------------------
-    onProgress?.("4/6 Probing display VSync & 120f live stream...");
+    onProgress?.("4/6 Probing display VSync & 120f live GPU stream...");
     const vsyncFrames = Math.min(60, animFrames);
     const vsyncRun = await runRafLoop(vsyncFrames, () => {});
     const sortedVsync = [...vsyncRun.intervals].sort((a, b) => a - b);
@@ -259,30 +329,28 @@ export async function runHarmonyPerfSuite(
     const vsyncFps = (vsyncFrames / vsyncRun.totalMs) * 1000;
 
     // -----------------------------------------------------------------------
-    // Phase 4B: Continuous 120-Frame Live Streaming + Scroll Animation
+    // Phase 4B: Continuous 120-Frame Live Streaming (Emoji + Ligatures + CJK)
     // -----------------------------------------------------------------------
     controller.write(
-      `\r\n${CSI}1;36m━━━ HarmonyOS ${animFrames}-Frame Live Performance Regression ━━━${CSI}0m\r\n`,
+      `\r\n${OSC}133;A${BEL}${CSI}1;36m━━━ HarmonyOS ${animFrames}-Frame 120Hz GPU Regression ━━━${CSI}0m${OSC}133;B${BEL}\r\n${OSC}133;C${BEL}`,
     );
     controller.write(`${OSC}2;nsh-ghostty · Benchmarking${BEL}`);
     controller.write(`${OSC}9;4;1;0${BEL}`);
 
-    // Pre-build colored telemetry frame payloads so JS string formatting never
-    // pollutes the 8.33ms 120Hz render budget.
     const payloads: string[] = [];
     for (let f = 0; f < animFrames; f++) {
       const pct = Math.round(((f + 1) / animFrames) * 100);
       const r = (f * 9) % 256;
       const g = (120 + f * 5) % 256;
       const b = 255 - ((f * 7) % 180);
-      const barFilled = Math.floor((pct / 100) * 24);
-      const bar = "█".repeat(barFilled) + "░".repeat(24 - barFilled);
+      const barFilled = Math.floor((pct / 100) * 20);
+      const bar = "█".repeat(barFilled) + "░".repeat(20 - barFilled);
       payloads.push(
         `${CSI}38;2;${r};${g};${b}mframe=${String(f + 1).padStart(3, "0")}/${animFrames}${CSI}0m ` +
           `${CSI}32m[${bar}]${CSI}0m ${pct}% ` +
-          `${CSI}90m鸿蒙渲染帧${CSI}0m ` +
-          `seq=${((f * 1337) & 0xffff).toString(16).padStart(4, "0")}\r\n` +
-          `  ${CSI}38;5;${(f % 200) + 16}m▸ delta-batch #${f + 1} · cells=80x24 · dirty-arc=true · gpu-wire=GHFR${CSI}0m\r\n`,
+          `${CSI}36m-> => != ===${CSI}0m ` +
+          `${CSI}90m鸿蒙渲染帧${CSI}0m 🎨🚀🔥\r\n` +
+          `  ${CSI}38;5;${(f % 200) + 16}m▸ batch #${f + 1} · https://github.com/richerfu/nsh-ghostty · GHFR v2${CSI}0m\r\n`,
       );
     }
     const scrollUpAt = Math.floor(animFrames * 0.45);
@@ -314,18 +382,25 @@ export async function runHarmonyPerfSuite(
       Math.max(1, animRun.workTimes.length);
     const writeP95Ms = percentile(sortedWork, 95);
 
+    controller.write(`${OSC}133;D;0${BEL}`);
     controller.write(`${OSC}9;4;0;0${BEL}`);
-    controller.write(`${OSC}2;nsh-ghostty · HarmonyOS Perf PASS${BEL}`);
+    controller.write(`${OSC}2;nsh-ghostty · HarmonyOS 120Hz Perf PASS${BEL}`);
 
     // -----------------------------------------------------------------------
-    // Phase 5: GHFR Binary GPU Packet Encode + Decode Benchmark
+    // Phase 5: GHFR v2 Binary GPU Packet Encode + Decode (with Kitty Image!)
     // -----------------------------------------------------------------------
-    onProgress?.("5/6 GHFR binary GPU packet encode/decode...");
+    onProgress?.("5/6 GHFR v2 binary GPU packet + Kitty Graphics...");
+    const badgeRgba = buildKittyBadgeRgba(24);
+    session.injectInlineImageRgba(2, 1, 4, 2, 24, 24, badgeRgba);
+    const kittyImageOk = session.kittyImageCount() >= 1;
+
     const ghfrIterations = 60;
     const ghfrTimes: number[] = [];
+    let lastVersion = 1;
     let lastPacketBytes = 0;
     let lastQuads = 0;
     let lastGlyphRuns = 0;
+    let lastImages = 0;
 
     for (let i = 0; i < ghfrIterations; i++) {
       const t0 = nowMs();
@@ -333,18 +408,11 @@ export async function runHarmonyPerfSuite(
       const decoded = decodeGpuFramePacket(pkt);
       const dt = Math.max(0.001, nowMs() - t0);
       ghfrTimes.push(dt);
+      lastVersion = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength).getUint16(4, true);
       lastPacketBytes = pkt.byteLength;
       lastQuads = decoded.quads.length;
       lastGlyphRuns = decoded.glyphRuns.length;
-    }
-
-    // Also pull one live packet straight from the mounted <GhosttyTerminal> ref
-    const livePacket = await controller.gpuPacket();
-    if (livePacket.byteLength >= 64) {
-      const liveDecoded = decodeGpuFramePacket(livePacket);
-      lastPacketBytes = livePacket.byteLength;
-      lastQuads = liveDecoded.quads.length;
-      lastGlyphRuns = liveDecoded.glyphRuns.length;
+      lastImages = decoded.images.length;
     }
 
     const sortedGhfr = [...ghfrTimes].sort((a, b) => a - b);
@@ -353,13 +421,43 @@ export async function runHarmonyPerfSuite(
     const ghfrP95Ms = percentile(sortedGhfr, 95);
 
     // -----------------------------------------------------------------------
-    // Phase 6: Touch Scroll & Narrow/Wide Resize Reflow Verification
+    // Phase 6: Reflow + OSC 133 Prompts + Auto URL/Path Links + Custom Theme
     // -----------------------------------------------------------------------
-    onProgress?.("6/6 Touch scroll & resize reflow...");
+    onProgress?.("6/6 Reflow, OSC 133, Auto Links & Custom Theme...");
+    // OSC 133 prompt + auto link verification on fresh screen
+    session.reset();
+    session.write(
+      `${OSC}133;A${BEL}prompt1$ ${OSC}133;B${BEL}echo ok\r\n${OSC}133;C${BEL}` +
+        `Visit https://github.com/richerfu/nsh-ghostty or native/src/engine.rs:42:5\r\n` +
+        `${OSC}133;D;0${BEL}`,
+    );
+    for (let i = 0; i < 36; i++) {
+      session.write(`scroll-pad-${i}\r\n`);
+    }
+    session.write(`${OSC}133;A${BEL}prompt2$ ${OSC}133;B${BEL}\r\n`);
+    const jumpedPrev = session.jumpToPrevPrompt();
+    const jumpedNext = session.jumpToNextPrompt();
+    const osc133Ok = jumpedPrev && jumpedNext;
+
+    // Auto link detection on row 0 after reset
+    session.reset();
+    session.write("Repo: https://github.com/richerfu/nsh-ghostty\r\n");
+    const detectedUrl = session.linkAt(12, 0);
+    const autoLinkOk = detectedUrl === "https://github.com/richerfu/nsh-ghostty";
+
+    // Custom theme JSON runtime validation
+    const customThemeOk = session.setCustomTheme(
+      JSON.stringify({
+        background: "#13111c",
+        foreground: "#f4f0ff",
+        cursor: "#ff79c6",
+      }),
+    );
+
+    // Narrow -> Wide -> Desktop resize reflow check
     session.scroll(-30);
     session.scrollToTop();
     session.scrollToBottom();
-    // Simulate portrait narrow -> landscape wide -> desktop reflow
     session.resize(42, 36, 9, 18);
     session.write("Reflow portrait 42x36 鸿蒙自适应重排 OK\r\n");
     session.resize(120, 34, 9, 18);
@@ -369,7 +467,11 @@ export async function runHarmonyPerfSuite(
     const reflowOk =
       reflowScreen.includes("Reflow portrait 42x36") &&
       reflowScreen.includes("Reflow wide 120x34") &&
-      lastGlyphRuns < 400;
+      lastGlyphRuns < 400 &&
+      kittyImageOk &&
+      osc133Ok &&
+      autoLinkOk &&
+      customThemeOk;
 
     // Exercise live terminal scrollback top -> bottom
     controller.scrollLines(-20);
@@ -409,16 +511,22 @@ export async function runHarmonyPerfSuite(
       ghfrIterations,
       ghfrAvgMs,
       ghfrP95Ms,
+      ghfrVersion: lastVersion,
       ghfrPacketBytes: lastPacketBytes,
       ghfrQuads: lastQuads,
       ghfrGlyphRuns: lastGlyphRuns,
+      ghfrImages: lastImages,
+      osc133Ok,
+      autoLinkOk,
+      customThemeOk,
+      kittyImageOk,
       reflowOk,
       reflowDetail: reflowOk
-        ? "42x36→120x34→80x24 + scroll OK"
-        : "Reflow verification failed",
+        ? "Reflow + OSC133 + Links + Kitty OK"
+        : `Reflow/Caps check failed (osc133=${osc133Ok}, link=${autoLinkOk}, theme=${customThemeOk}, kitty=${kittyImageOk})`,
     };
 
-    // Print a crisp summary table directly into the terminal viewport
+    // Print crisp GPU showcase summary + live Kitty Graphics badge right into the terminal
     controller.write(formatTerminalSummary(report));
     // Emit structured line for hilog / hdc capture during automated regression
     console.log(`[NSH_GHOSTTY_HMOS_PERF] ${JSON.stringify(report)}`);
@@ -462,9 +570,15 @@ export async function runHarmonyPerfSuite(
       ghfrIterations: 0,
       ghfrAvgMs: 0,
       ghfrP95Ms: 0,
+      ghfrVersion: 0,
       ghfrPacketBytes: 0,
       ghfrQuads: 0,
       ghfrGlyphRuns: 0,
+      ghfrImages: 0,
+      osc133Ok: false,
+      autoLinkOk: false,
+      customThemeOk: false,
+      kittyImageOk: false,
       reflowOk: false,
       reflowDetail: message,
     };
@@ -474,21 +588,26 @@ export async function runHarmonyPerfSuite(
 }
 
 function formatTerminalSummary(r: HarmonyPerfReport): string {
+  const kittyBadge = buildKittyBadgeApc(4, 2);
   const lines = [
     "",
-    `${CSI}1;36m╔══════════════════════════════════════════════════════════════╗${CSI}0m`,
-    `${CSI}1;36m║  nsh-ghostty HarmonyOS Real-Device Performance Summary      ║${CSI}0m`,
-    `${CSI}1;36m╠══════════════════════════════════════════════════════════════╣${CSI}0m`,
-    `  Platform / VT   : ${CSI}32m${r.platformName}${CSI}0m · ${r.vtBackend} (${r.vtVersion})`,
+    `${OSC}133;A${BEL}${CSI}1;36m╔══════════════════════════════════════════════════════════════════╗${CSI}0m${OSC}133;B${BEL}`,
+    `${CSI}1;36m║  nsh-ghostty HarmonyOS 120Hz Maleoon GPU Summary                 ║${CSI}0m`,
+    `${CSI}1;36m╠══════════════════════════════════════════════════════════════════╣${CSI}0m`,
+    `  Platform / VT   : ${CSI}32m${r.platformName}${CSI}0m · ${CSI}1;33m${r.vtBackend} (${r.vtVersion})${CSI}0m`,
     `  GPU / Renderer  : ${CSI}35m${r.gpuBackend}${CSI}0m · active=${r.rendererBackend}`,
     `  VT Throughput   : ${CSI}1;33m${fmt(r.vtThroughputMBps)} MB/s${CSI}0m (${r.vtBytes} B in ${fmt(r.vtMs)} ms)`,
     `  10K Long Line   : ${CSI}32m${fmt(r.longLineMs)} ms${CSI}0m (${r.longLineChars} chars, verified=${r.longLineVerified})`,
     `  5K Scrollback   : ${CSI}32m${fmt(r.scrollbackWriteMs)} ms${CSI}0m write · search ${fmt(r.scrollbackSearchMs)} ms (${r.scrollbackMatches} hits)`,
     `  VSync Clock     : ${CSI}36m${fmt(r.vsyncFps, 1)} Hz${CSI}0m (avg ${fmt(r.vsyncAvgMs)} ms · p50 ${fmt(r.vsyncP50Ms)} ms)`,
-    `  ${r.animFrames}f Live Stream : ${CSI}1;32m${fmt(r.animFps, 1)} FPS${CSI}0m · avg ${fmt(r.animAvgFrameMs)} ms · p50 ${fmt(r.animP50FrameMs)} ms · p95 ${fmt(r.animP95FrameMs)} ms (write ${fmt(r.writeAvgMs)} ms)`,
-    `  GHFR GPU Packet : ${CSI}36m${fmt(r.ghfrAvgMs, 3)} ms${CSI}0m avg / ${fmt(r.ghfrP95Ms, 3)} ms p95 · ${r.ghfrPacketBytes} B (${r.ghfrQuads} quads, ${r.ghfrGlyphRuns} runs)`,
-    `  Scroll & Reflow : ${CSI}32m${r.reflowDetail}${CSI}0m`,
-    `${CSI}1;36m╚══════════════════════════════════════════════════════════════╝${CSI}0m`,
+    `  ${r.animFrames}f Live Stream : ${CSI}1;32m${fmt(r.animFps, 1)} FPS${CSI}0m · avg ${fmt(r.animAvgFrameMs)} ms · p50 ${fmt(r.animP50FrameMs)} ms · p95 ${fmt(r.animP95FrameMs)} ms`,
+    `  GHFR v${r.ghfrVersion} Packet  : ${CSI}36m${fmt(r.ghfrAvgMs, 3)} ms${CSI}0m avg / ${fmt(r.ghfrP95Ms, 3)} ms p95 · ${r.ghfrPacketBytes} B (${r.ghfrQuads}q/${r.ghfrGlyphRuns}r/${r.ghfrImages}img)`,
+    `  Color Emoji     : 🎨 🚀 🔥 ✨ 👻  ·  Ligatures : ${CSI}36m-> => != === <= >= |> ::${CSI}0m`,
+    `  Auto Links      : ${CSI}4;34mhttps://github.com/richerfu/nsh-ghostty${CSI}0m · native/src/engine.rs:42:5`,
+    `  Kitty Inline    : ${kittyBadge}  ${CSI}32m← 24×24 RGBA Kitty Graphics (Pass 3 GPU texture)${CSI}0m`,
+    "",
+    `  Capabilities    : ${CSI}32m${r.reflowDetail}${CSI}0m`,
+    `${CSI}1;36m╚══════════════════════════════════════════════════════════════════╝${CSI}0m`,
     "",
   ];
   return lines.join("\r\n");

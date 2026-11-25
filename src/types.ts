@@ -44,6 +44,37 @@ export interface TerminalNotification {
   body: string;
 }
 
+/**
+ * Runtime custom theme patch JSON object accepted by `customTheme` / `setCustomTheme()`.
+ * Colors support `#RGB`, `#RRGGBB`, X11 `rgb:r/g/b`, and named CSS colors.
+ */
+export interface CustomThemeConfig {
+  background?: string;
+  foreground?: string;
+  cursor?: string;
+  selectionBackground?: string;
+  selectionForeground?: string;
+  searchMatchBackground?: string;
+  searchActiveBackground?: string;
+  /** Either an array of hex strings (indices `0..N`) or a map `{ "0": "#...", "15": "#..." }`. */
+  palette?: readonly string[] | Record<string, string>;
+}
+
+/** Runtime capability matrix reported by `Ghostty.capabilities()`. */
+export interface GhosttyCapabilities {
+  vtBackend: string;
+  vtVersion: string;
+  gpuBackend: string;
+  kittyGraphics: boolean;
+  colorEmoji: boolean;
+  ligatures: boolean;
+  osc133Prompts: boolean;
+  autoLinks: boolean;
+  postProcessShader: boolean;
+  clipboardRead: boolean;
+  pty: boolean;
+}
+
 /** UI chrome color tokens matching a native terminal canvas theme. */
 export interface TerminalThemePreset {
   id: ResolvedTerminalThemeName;
@@ -92,6 +123,11 @@ export interface TerminalClipboardWriteEvent {
   text: string;
 }
 
+/** Payload for `onClipboardRead`: program requested clipboard contents via OSC 52 `?`. */
+export interface TerminalClipboardReadEvent {
+  location: string;
+}
+
 /** Payload for `onNotification`: notification emitted via OSC 9 / OSC 777. */
 export interface TerminalNotificationEvent {
   title: string;
@@ -109,9 +145,16 @@ export interface TerminalSelectionChangeEvent {
   text: string;
 }
 
-/** Payload for `onHyperlinkClick`: URL activated via Cmd/Ctrl+click on an OSC 8 hyperlink. */
+/** Payload for `onHyperlinkClick`: URL or file path activated via Cmd/Ctrl+click. */
 export interface TerminalHyperlinkClickEvent {
   url: string;
+}
+
+/** Payload for `onContextMenu`: right-click or keyboard context menu request. */
+export interface TerminalContextMenuEvent {
+  x: number;
+  y: number;
+  selection: string;
 }
 
 /** Imperative ref handle exposed by the native `<GhosttyTerminal>` component. */
@@ -176,8 +219,20 @@ export interface GhosttyTerminalRef {
   gpuPacket(): Promise<Uint8Array>;
   /** Resolves with the globally unique `SurfaceRegistry` session ID for native GPU surfaces. */
   sessionId(): Promise<number>;
-  /** Resolves with the active renderer backend label (e.g. `"wgpu-metal (...)"` or `"nsh-canvas"`). */
+  /** Resolves with the active renderer backend label (e.g. `"wgpu-metal (...)"` or `"canvas"`). */
   rendererBackend(): Promise<string>;
+  /** Applies a custom theme patch JSON string at runtime; resolves `true` on valid JSON. */
+  setCustomTheme(json: string): Promise<boolean>;
+  /** Scrolls viewport to the previous OSC 133 semantic prompt; resolves `true` if jumped. */
+  jumpToPrevPrompt(): Promise<boolean>;
+  /** Scrolls viewport to the next OSC 133 semantic prompt; resolves `true` if jumped. */
+  jumpToNextPrompt(): Promise<boolean>;
+  /** Selects the OSC 133 command output block containing `(col, row)` and resolves with its text. */
+  selectCommandOutput(col: number, row: number): Promise<string>;
+  /** Resolves with the OSC 8 or auto-detected URL/file-path link at `(col, row)`, or `null`. */
+  linkAt(col: number, row: number): Promise<string | null>;
+  /** Sends an OSC 52 clipboard read reply containing `text` back to the host program via `onData`. */
+  replyClipboardRead(text: string): void;
 }
 
 /** Alias matching the native module's generated ref interface. */
@@ -195,10 +250,17 @@ export interface TerminalControllerOptions {
   minFontSize?: number;
   /** Maximum allowed font size when zooming in (default `28`). */
   maxFontSize?: number;
+  /** Enable OpenType programming ligatures in GPU mode (default `true`). */
+  ligatures?: boolean;
+  /** Optional custom runtime theme JSON string or config object. */
+  customTheme?: string | CustomThemeConfig | null;
+  /** Optional custom WGSL post-process fragment shader source (`fn post_process(...)`). */
+  postProcessShader?: string | null;
 }
 
 /** Props for the high-level `<GhosttyTerminal>` TSX component. */
-export interface GhosttyTerminalProps extends Omit<ComponentHostProps, "ref"> {
+export interface GhosttyTerminalProps
+  extends Omit<ComponentHostProps, "ref" | "onContextMenu"> {
   /** Optional reactive controller syncing events and forwarding imperative calls. */
   controller?: TerminalController;
   /** Imperative ref to the underlying native `<GhosttyTerminal>` instance. */
@@ -209,6 +271,12 @@ export interface GhosttyTerminalProps extends Omit<ComponentHostProps, "ref"> {
   showStatusBar?: boolean;
   /** Show built-in mobile `<TerminalTouchBar>` accessory keys (`true`, `false`, or `"auto"` for touch/mobile devices; default `false`). */
   showTouchBar?: boolean | "auto";
+  /** Show built-in `<TerminalContextMenu>` overlay automatically on right-click when `controller` is provided (default `false`). */
+  showContextMenu?: boolean;
+  /** Optional copy callback invoked by the built-in `<TerminalContextMenu>` Copy action. */
+  onCopy?: (text: string) => void;
+  /** Optional paste callback invoked by the built-in `<TerminalContextMenu>` Paste action. */
+  onPasteRequest?: () => void | Promise<void>;
   /** Optional extra element rendered on the right side of the built-in status bar. */
   statusBarExtra?: JSX.Element;
   /** Optional style applied directly to the inner native terminal canvas view. */
@@ -227,6 +295,16 @@ export interface GhosttyTerminalProps extends Omit<ComponentHostProps, "ref"> {
   theme?: TerminalThemeName;
   /** Rendering backend mode: `"auto"` (GPU when available), `"gpu"`, or `"canvas"` (default `"auto"`). */
   renderer?: TerminalRendererMode;
+  /** Enable OpenType programming ligatures (`->`, `=>`, `!=`, `===`) in GPU mode (default `true`). */
+  ligatures?: boolean;
+  /** Optional runtime theme patch JSON string or `CustomThemeConfig` overriding the preset theme. */
+  customTheme?: string | CustomThemeConfig | null;
+  /** Automatically detect & highlight URLs (`https://...`, `file://...`) and `path:line:col` links on hover (default `true`). */
+  autoDetectLinks?: boolean;
+  /** Allow programs to request clipboard reads via OSC 52 `?` (emits `onClipboardRead`, default `false`). */
+  clipboardRead?: boolean;
+  /** Optional custom WGSL post-process shader fragment (`fn post_process(uv, color, time) -> vec4<f32>`). */
+  postProcessShader?: string | null;
   /** Default cursor shape (default `"block"`). */
   cursorStyle?: CursorStyle;
   /** Whether the focused cursor blinks (default `false`). */
@@ -253,14 +331,18 @@ export interface GhosttyTerminalProps extends Omit<ComponentHostProps, "ref"> {
   onBell?: () => void;
   /** Emitted when the program writes clipboard text via OSC 52. */
   onClipboardWrite?: (event: TerminalClipboardWriteEvent) => void;
+  /** Emitted when the program requests clipboard contents via OSC 52 `?` (when `clipboardRead` is `true`). */
+  onClipboardRead?: (event: TerminalClipboardReadEvent) => void;
   /** Emitted when the program posts a notification via OSC 9 / OSC 777. */
   onNotification?: (event: TerminalNotificationEvent) => void;
   /** Emitted when the program updates progress via OSC 9;4. */
   onProgress?: (event: TerminalProgressEvent) => void;
   /** Emitted when the user selection changes. */
   onSelectionChange?: (event: TerminalSelectionChangeEvent) => void;
-  /** Emitted when the user Cmd/Ctrl+clicks an OSC 8 hyperlink. */
+  /** Emitted when the user Cmd/Ctrl+clicks an OSC 8 hyperlink or auto-detected link. */
   onHyperlinkClick?: (event: TerminalHyperlinkClickEvent) => void;
+  /** Emitted when the user opens a context menu (right-click / Shift+F10) over the terminal. */
+  onContextMenu?: (event: TerminalContextMenuEvent) => void;
 }
 
 /** Props for `<TerminalSearchBar>`. */
@@ -300,5 +382,38 @@ export interface TerminalTouchBarProps {
   /** Optional container style overrides. */
   style?: StyleProp<ViewStyle>;
   /** Optional test identifier (defaults to `"terminal-touch-bar"`). */
+  testID?: string;
+}
+
+/** Single item rendered inside `<TerminalContextMenu>`. */
+export interface TerminalContextMenuAction {
+  id: string;
+  label: string;
+  shortcut?: string;
+  disabled?: boolean;
+  danger?: boolean;
+  dividerBefore?: boolean;
+  onSelect: () => void;
+}
+
+/** Props for `<TerminalContextMenu>`. */
+export interface TerminalContextMenuProps {
+  /** Controller bound to the terminal instance. */
+  controller: TerminalController;
+  /** Optional selection text override (defaults to `controller.selection()`). */
+  selection?: string;
+  /** Optional custom menu actions (defaults to `buildTerminalContextMenuItems(controller)`). */
+  items?: readonly TerminalContextMenuAction[];
+  /** Optional copy callback invoked with the selected text. */
+  onCopy?: (text: string) => void;
+  /** Optional paste callback invoked when the user chooses Paste. */
+  onPaste?: () => void | Promise<void>;
+  /** Optional close handler (defaults to `controller.closeContextMenu()`). */
+  onClose?: () => void;
+  /** Optional theme override; defaults to `controller.theme()`. */
+  theme?: TerminalThemeName;
+  /** Optional container style overrides. */
+  style?: StyleProp<ViewStyle>;
+  /** Optional test identifier (defaults to `"terminal-context-menu"`). */
   testID?: string;
 }

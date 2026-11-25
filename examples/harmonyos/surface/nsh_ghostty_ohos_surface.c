@@ -1,11 +1,11 @@
 /**
- * Native HarmonyOS XComponent -> nsh-ghostty WgpuTerminalRenderer (Maleoon 916 GLES3) bridge.
+ * Reusable HarmonyOS XComponent -> nsh-ghostty WgpuTerminalRenderer (Maleoon GLES3) bridge.
  *
- * Strictly part of examples/harmonyos/: dynamically resolves the C-ABI GPU surface
- * symbols exported by libnsh_platform_harmonyos.so (which links nsh-ghostty), owns an
- * OH_NativeXComponent surface per mounted <GhosttyTerminal>, requests 120Hz via
- * OH_NativeXComponent_SetExpectedFrameRateRange, and renders on a dedicated GPU pthread
- * so the ArkUI main thread spends <0.05ms per frame and EGL context affinity stays clean.
+ * Dynamically resolves the C-ABI GPU surface symbols exported by libnsh_platform_harmonyos.so
+ * (which links nsh-ghostty), owns an OH_NativeXComponent surface per mounted <GhosttyTerminal>,
+ * votes for 120Hz via OH_NativeXComponent_SetExpectedFrameRateRange, supports custom WGSL
+ * post-process shaders (CRT/scanlines/bloom), and renders on a dedicated GPU pthread so the
+ * ArkUI main thread spends <0.05ms per frame and EGL context thread affinity stays intact.
  */
 
 #include <ace/xcomponent/native_interface_xcomponent.h>
@@ -28,6 +28,7 @@
 
 #define MAX_SURFACES 16
 #define MAX_SURFACE_ID 128
+#define MAX_WGSL_LEN (64 * 1024)
 
 typedef bool (*fn_register_backend_t)(const uint8_t *name_ptr, size_t name_len);
 typedef uint64_t (*fn_surface_revision_t)(uint64_t session_id);
@@ -35,6 +36,7 @@ typedef void *(*fn_wgpu_create_t)(void *native_window, uint32_t width_px, uint32
 typedef void (*fn_wgpu_resize_t)(void *handle, uint32_t width_px, uint32_t height_px, float scale);
 typedef int32_t (*fn_wgpu_render_session_t)(void *handle, uint64_t session_id);
 typedef int32_t (*fn_wgpu_render_session_force_t)(void *handle, uint64_t session_id);
+typedef int32_t (*fn_wgpu_set_post_process_t)(void *handle, const uint8_t *wgsl_ptr, size_t wgsl_len);
 typedef void (*fn_wgpu_destroy_t)(void *handle);
 typedef size_t (*fn_wgpu_last_error_t)(uint8_t *out_buf, size_t cap);
 typedef size_t (*fn_wgpu_surface_info_t)(const void *handle, uint8_t *out_buf, size_t cap);
@@ -45,6 +47,7 @@ static fn_wgpu_create_t g_wgpu_create = NULL;
 static fn_wgpu_resize_t g_wgpu_resize = NULL;
 static fn_wgpu_render_session_t g_wgpu_render_session = NULL;
 static fn_wgpu_render_session_force_t g_wgpu_render_session_force = NULL;
+static fn_wgpu_set_post_process_t g_wgpu_set_post_process = NULL;
 static fn_wgpu_destroy_t g_wgpu_destroy = NULL;
 static fn_wgpu_last_error_t g_wgpu_last_error = NULL;
 static fn_wgpu_surface_info_t g_wgpu_surface_info = NULL;
@@ -68,6 +71,8 @@ static bool resolve_ghostty_symbols(void) {
     g_wgpu_render_session = (fn_wgpu_render_session_t)dlsym(scope, "nsh_ghostty_wgpu_ohos_render_session");
     g_wgpu_render_session_force =
         (fn_wgpu_render_session_force_t)dlsym(scope, "nsh_ghostty_wgpu_ohos_render_session_force");
+    g_wgpu_set_post_process =
+        (fn_wgpu_set_post_process_t)dlsym(scope, "nsh_ghostty_wgpu_ohos_set_post_process");
     g_wgpu_destroy = (fn_wgpu_destroy_t)dlsym(scope, "nsh_ghostty_wgpu_ohos_destroy");
     g_wgpu_last_error = (fn_wgpu_last_error_t)dlsym(scope, "nsh_ghostty_wgpu_ohos_last_error");
     g_wgpu_surface_info = (fn_wgpu_surface_info_t)dlsym(scope, "nsh_ghostty_wgpu_ohos_surface_info");
@@ -77,8 +82,9 @@ static bool resolve_ghostty_symbols(void) {
                           g_wgpu_destroy != NULL && g_surface_revision != NULL);
 
     OH_LOG_INFO(LOG_APP,
-                "resolve_ghostty_symbols ok=%{public}d lib=%{public}p create=%{public}p render=%{public}p",
-                g_symbols_resolved ? 1 : 0, lib, (void *)g_wgpu_create, (void *)g_wgpu_render_session);
+                "resolve_ghostty_symbols ok=%{public}d lib=%{public}p create=%{public}p render=%{public}p post=%{public}p",
+                g_symbols_resolved ? 1 : 0, lib, (void *)g_wgpu_create, (void *)g_wgpu_render_session,
+                (void *)g_wgpu_set_post_process);
     return g_symbols_resolved;
 }
 
@@ -102,6 +108,10 @@ typedef struct {
     uint64_t requested_rev;
 
     bool dirty_resize;
+    bool dirty_post_process;
+    char *post_process_wgsl;
+    size_t post_process_len;
+
     bool closing;
     bool thread_running;
     pthread_t thread;
@@ -187,19 +197,35 @@ static void *render_thread_main(void *arg) {
 
     while (!slot->closing) {
         bool do_resize = slot->dirty_resize;
+        bool do_post = slot->dirty_post_process;
         uint32_t cur_w = slot->width_px > 0 ? slot->width_px : 1;
         uint32_t cur_h = slot->height_px > 0 ? slot->height_px : 1;
         float cur_scale = slot->scale > 0.1f ? slot->scale : 1.0f;
         uint64_t cur_session = slot->session_id;
+        char *post_copy = NULL;
+        size_t post_len = 0;
+
         slot->dirty_resize = false;
+        if (do_post) {
+            slot->dirty_post_process = false;
+            post_len = slot->post_process_len;
+            if (slot->post_process_wgsl != NULL && post_len > 0) {
+                post_copy = (char *)malloc(post_len + 1);
+                if (post_copy != NULL) {
+                    memcpy(post_copy, slot->post_process_wgsl, post_len);
+                    post_copy[post_len] = '\0';
+                }
+            }
+        }
 
         uint64_t live_rev = (cur_session != 0 && g_surface_revision != NULL)
                                 ? g_surface_revision(cur_session)
                                 : 0;
+        bool force_redraw = do_resize || do_post;
         bool need_render = (handle != NULL && cur_session != 0 && live_rev != 0 &&
-                            (live_rev != last_rendered_rev || do_resize));
+                            (live_rev != last_rendered_rev || force_redraw));
 
-        if (!do_resize && !need_render) {
+        if (!do_resize && !do_post && !need_render) {
             pthread_cond_wait(&slot->cv, &slot->mu);
             continue;
         }
@@ -210,9 +236,30 @@ static void *render_thread_main(void *arg) {
             last_rendered_rev = 0;
         }
 
+        if (handle != NULL && do_post && g_wgpu_set_post_process != NULL) {
+            int32_t rc = g_wgpu_set_post_process(handle, (const uint8_t *)post_copy, post_len);
+            if (rc != 0) {
+                char err_buf[256] = {0};
+                if (g_wgpu_last_error != NULL) {
+                    g_wgpu_last_error((uint8_t *)err_buf, sizeof(err_buf));
+                }
+                OH_LOG_ERROR(LOG_APP,
+                             "[NSH_GHOSTTY_GPU_SURFACE] id=%{public}s set_post_process failed rc=%{public}d err=%{public}s",
+                             slot->id, rc, err_buf);
+            } else {
+                OH_LOG_INFO(LOG_APP,
+                            "[NSH_GHOSTTY_GPU_SURFACE] id=%{public}s set_post_process active=%{public}d len=%{public}zu",
+                            slot->id, post_len > 0 ? 1 : 0, post_len);
+                last_rendered_rev = 0;
+            }
+        }
+        if (post_copy != NULL) {
+            free(post_copy);
+        }
+
         if (handle != NULL && cur_session != 0) {
             double t0 = monotonic_ms();
-            int32_t draws = (do_resize && g_wgpu_render_session_force != NULL)
+            int32_t draws = (force_redraw && g_wgpu_render_session_force != NULL)
                                 ? g_wgpu_render_session_force(handle, cur_session)
                                 : g_wgpu_render_session(handle, cur_session);
             double dt = monotonic_ms() - t0;
@@ -299,6 +346,7 @@ static void on_surface_created(OH_NativeXComponent *component, void *window) {
     slot->width_px = (uint32_t)(w > 0 ? w : 1);
     slot->height_px = (uint32_t)(h > 0 ? h : 1);
     slot->dirty_resize = false;
+    slot->dirty_post_process = (slot->post_process_len > 0);
     slot->closing = false;
     slot->create_failed = false;
     slot->frames_presented = 0;
@@ -424,6 +472,57 @@ static napi_value napi_sync_surface(napi_env env, napi_callback_info info) {
     return NULL;
 }
 
+static napi_value napi_set_post_process(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (argc < 2) {
+        return NULL;
+    }
+
+    char id[MAX_SURFACE_ID];
+    size_t id_len = 0;
+    if (napi_get_value_string_utf8(env, argv[0], id, sizeof(id), &id_len) != napi_ok || id_len == 0) {
+        return NULL;
+    }
+
+    SurfaceSlot *slot = find_or_create_slot(id);
+    if (!slot) {
+        return NULL;
+    }
+
+    napi_valuetype vtype = napi_undefined;
+    napi_typeof(env, argv[1], &vtype);
+
+    char *wgsl = NULL;
+    size_t wgsl_len = 0;
+    if (vtype == napi_string) {
+        size_t need = 0;
+        if (napi_get_value_string_utf8(env, argv[1], NULL, 0, &need) == napi_ok &&
+            need > 0 && need <= MAX_WGSL_LEN) {
+            wgsl = (char *)malloc(need + 1);
+            if (wgsl != NULL) {
+                if (napi_get_value_string_utf8(env, argv[1], wgsl, need + 1, &wgsl_len) != napi_ok) {
+                    free(wgsl);
+                    wgsl = NULL;
+                    wgsl_len = 0;
+                }
+            }
+        }
+    }
+
+    pthread_mutex_lock(&slot->mu);
+    if (slot->post_process_wgsl != NULL) {
+        free(slot->post_process_wgsl);
+    }
+    slot->post_process_wgsl = wgsl;
+    slot->post_process_len = wgsl_len;
+    slot->dirty_post_process = true;
+    pthread_cond_signal(&slot->cv);
+    pthread_mutex_unlock(&slot->mu);
+    return NULL;
+}
+
 static napi_value napi_dispose_surface(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1];
@@ -440,6 +539,11 @@ static napi_value napi_dispose_surface(napi_env env, napi_callback_info info) {
     if (slot) {
         pthread_mutex_lock(&slot->mu);
         slot->session_id = 0;
+        if (slot->post_process_wgsl != NULL) {
+            free(slot->post_process_wgsl);
+            slot->post_process_wgsl = NULL;
+            slot->post_process_len = 0;
+        }
         pthread_mutex_unlock(&slot->mu);
     }
     return NULL;
@@ -495,17 +599,15 @@ static napi_value napi_get_stats(napi_env env, napi_callback_info info) {
 }
 
 static napi_value init_module(napi_env env, napi_value exports) {
-    // 1. Export N-API helper methods for ArkTS GhosttyGpuSurface.ets.
     napi_property_descriptor desc[] = {
         {"registerBackend", NULL, napi_register_backend, NULL, NULL, NULL, napi_default, NULL},
         {"syncSurface", NULL, napi_sync_surface, NULL, NULL, NULL, napi_default, NULL},
+        {"setPostProcess", NULL, napi_set_post_process, NULL, NULL, NULL, napi_default, NULL},
         {"disposeSurface", NULL, napi_dispose_surface, NULL, NULL, NULL, napi_default, NULL},
         {"getStats", NULL, napi_get_stats, NULL, NULL, NULL, napi_default, NULL},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 
-    // 2. When invoked by ArkUI XComponent(libraryname: "nsh_ghostty_ohos_surface"),
-    //    bind OH_NativeXComponent callbacks automatically.
     napi_value export_instance = NULL;
     if (napi_get_named_property(env, exports, OH_NATIVE_XCOMPONENT_OBJ, &export_instance) == napi_ok &&
         export_instance != NULL) {

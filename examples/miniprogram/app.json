@@ -1,0 +1,19 @@
+{
+  "pages": [
+    "pages/index/index"
+  ],
+  "window": {
+    "backgroundTextStyle": "dark",
+    "navigationBarBackgroundColor": "#16161e",
+    "navigationBarTitleText": "nsh-ghostty Terminal",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#1a1b26"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "rendererOptions": {
+    "skyline": {
+      "defaultDisplayBlock": true
+    }
+  }
+}

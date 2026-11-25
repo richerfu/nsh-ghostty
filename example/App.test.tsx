@@ -1,12 +1,24 @@
 import { describe, expect, open, test } from "nsh/test";
-import { decodeGpuFramePacket, Ghostty, GhosttySession } from "nsh-ghostty";
+import {
+  decodeGpuFramePacket,
+  Ghostty,
+  GhosttySession,
+  GhosttyWasmSession,
+  type GhosttyCapabilities,
+} from "nsh-ghostty";
 
-describe("nsh-ghostty native module (GhosttySession, Ghostty & GHFR GPU packets)", () => {
-  test("Ghostty utility module reports backend, version, GPU backend, paste safety, and color parsing", () => {
+describe("nsh-ghostty native module (GhosttySession, Ghostty, GHFR v2 & WASM)", () => {
+  test("Ghostty utility module reports backend, version, GPU backend, capabilities, paste safety, and color parsing", () => {
     const backend = Ghostty.backend();
     expect(backend.length).toBeGreaterThan(0);
     expect(Ghostty.version().length).toBeGreaterThan(0);
     expect(Ghostty.gpuBackend().length).toBeGreaterThan(0);
+
+    const caps = Ghostty.capabilities() as GhosttyCapabilities;
+    expect(caps.vtBackend).toBe(backend);
+    expect(caps.osc133Prompts).toBe(true);
+    expect(caps.autoLinks).toBe(true);
+    expect(caps.clipboardRead).toBe(true);
 
     expect(Ghostty.isPasteSafe("ls -la")).toBe(true);
     expect(Ghostty.isPasteSafe("echo hi\nrm -rf /")).toBe(false);
@@ -60,6 +72,60 @@ describe("nsh-ghostty native module (GhosttySession, Ghostty & GHFR GPU packets)
     }
   });
 
+  test("GhosttySession supports OSC 133 prompts, auto links, custom themes, Kitty inline images, and OSC 52 read reply", () => {
+    const session = new GhosttySession(80, 12, 1000);
+    try {
+      expect(
+        session.setCustomTheme(
+          JSON.stringify({ background: "#111222", foreground: "#eeeeee" }),
+        ),
+      ).toBe(true);
+      expect(session.setCustomTheme("{invalid")).toBe(false);
+
+      // Write multiple OSC 133 prompts + auto-detectable URL & file path
+      for (let i = 0; i < 6; i++) {
+        session.write(`\x1b]133;A\x07$ \x1b]133;B\x07cmd-${i}\r\n`);
+        session.write(
+          `\x1b]133;C\x07out-${i} https://github.com/richerfu/nsh-ghostty native/src/engine.rs:42:5\r\n`,
+        );
+        session.write(`\x1b]133;D;0\x07`);
+      }
+
+      const jumpedPrev = session.jumpToPrevPrompt();
+      expect(typeof jumpedPrev).toBe("boolean");
+      const jumpedNext = session.jumpToNextPrompt();
+      expect(typeof jumpedNext).toBe("boolean");
+      session.scrollToBottom();
+
+      // Auto-detect link on visible screen
+      const lines = session.screenText().split("\n");
+      const linkRow = lines.findIndex((l) => l.includes("https://github.com/richerfu/nsh-ghostty"));
+      expect(linkRow).toBeGreaterThanOrEqual(0);
+      const urlCol = lines[linkRow].indexOf("https://");
+      expect(session.linkAt(urlCol + 4, linkRow)).toBe(
+        "https://github.com/richerfu/nsh-ghostty",
+      );
+
+      // Inject 2x2 RGBA Kitty inline image and verify GHFR v2 packet carries it
+      const rgba = new Uint8Array(2 * 2 * 4).fill(255);
+      const imageId = session.injectInlineImageRgba(0, 0, 2, 1, 2, 2, rgba);
+      expect(imageId).toBeGreaterThan(0);
+      expect(session.kittyImageCount()).toBeGreaterThanOrEqual(1);
+      const pkt = session.gpuPacket();
+      const decoded = decodeGpuFramePacket(pkt);
+      expect(decoded.cols).toBe(80);
+      expect(decoded.images.length).toBeGreaterThanOrEqual(1);
+      expect(decoded.imageTextures.length).toBeGreaterThanOrEqual(1);
+
+      // OSC 52 clipboard read reply encoding
+      const reply = session.replyClipboardRead("hello");
+      expect(reply instanceof Uint8Array).toBe(true);
+      expect(reply.byteLength).toBeGreaterThan(0);
+    } finally {
+      session.dispose();
+    }
+  });
+
   test("GhosttySession handles 12,000-char single line and 5,000-line scrollback in O(viewport) GPU packets", () => {
     const session = new GhosttySession(80, 24, 5000);
     try {
@@ -77,11 +143,28 @@ describe("nsh-ghostty native module (GhosttySession, Ghostty & GHFR GPU packets)
       const scene = decodeGpuFramePacket(packet);
       expect(scene.cols).toBe(80);
       expect(scene.rows).toBe(24);
-      // Strictly O(viewport): even with thousands of scrollback lines, GPU scene stays bounded to viewport rows.
       expect(scene.glyphRuns.length).toBeLessThan(200);
       expect(scene.quads.length).toBeLessThan(400);
     } finally {
       session.dispose();
+    }
+  });
+
+  test("GhosttyWasmSession pure-TS fallback handles VT write, OSC 2/7, resize, and reset", () => {
+    const wasm = GhosttyWasmSession.createFallback(80, 24);
+    try {
+      wasm.write("\x1b]2;WASM Demo\x07\x1b]7;file:///wasm\x07Hello WASM\r\n");
+      expect(wasm.isWasm).toBe(false);
+      expect(wasm.title()).toBe("WASM Demo");
+      expect(wasm.pwd()).toBe("file:///wasm");
+      expect(wasm.screenText()).toContain("Hello WASM");
+      wasm.resize(100, 30);
+      expect(wasm.cols()).toBe(100);
+      expect(wasm.rows()).toBe(30);
+      wasm.reset();
+      expect(wasm.screenText()).toBe("");
+    } finally {
+      wasm.dispose();
     }
   });
 });
@@ -95,18 +178,20 @@ describe("nsh-ghostty example app E2E", () => {
     expect(app.shows("id:backend-badge")).toBe(true);
     expect(app.shows("id:terminal-status-bar")).toBe(true);
     expect(app.shows("id:btn-colors")).toBe(true);
+    expect(app.shows("id:btn-emoji-ligatures")).toBe(true);
+    expect(app.shows("id:btn-kitty-image")).toBe(true);
+    expect(app.shows("id:btn-links")).toBe(true);
     expect(app.shows("id:btn-osc")).toBe(true);
     expect(app.shows("id:btn-search")).toBe(true);
     expect(app.shows("id:btn-reset")).toBe(true);
 
-    // Wait for initial DemoShell OSC 2 title & OSC 7 pwd to sync into status bar.
     await app.waitUntil(() => app.texts().includes("nsh-ghostty"));
     await app.waitUntil(() =>
       app.texts().some((t) => t.includes("/workspace/nsh-ghostty")),
     );
   });
 
-  test("switches themes and updates status bar theme label", async () => {
+  test("switches presets, custom runtime JSON theme, ligatures, and renderer modes", async () => {
     const app = await open("./App.tsx", { width: 1100, height: 720 });
     await app.waitFor("id:ghostty-terminal");
 
@@ -119,6 +204,18 @@ describe("nsh-ghostty example app E2E", () => {
     await app.press("id:theme-gruvbox-dark");
     await app.waitUntil(() => app.texts().includes("Gruvbox Dark"));
 
+    // Apply & clear runtime custom JSON theme
+    await app.press("id:btn-custom-theme");
+    await app.waitUntil(() => app.texts().includes("Custom Theme: Synthwave"));
+    await app.press("id:btn-custom-theme");
+    await app.waitUntil(() => app.texts().includes("Custom theme cleared"));
+
+    // Toggle ligatures
+    await app.press("id:btn-ligatures-toggle");
+    await app.waitUntil(() => app.texts().includes("Lig: OFF"));
+    await app.press("id:btn-ligatures-toggle");
+    await app.waitUntil(() => app.texts().includes("Lig: ON"));
+
     // Cycle renderer mode: auto -> gpu -> canvas -> auto
     await app.press("id:btn-renderer-toggle");
     await app.waitUntil(() => app.texts().includes("Renderer: gpu"));
@@ -126,6 +223,32 @@ describe("nsh-ghostty example app E2E", () => {
     await app.waitUntil(() => app.texts().includes("Renderer: canvas"));
     await app.press("id:btn-renderer-toggle");
     await app.waitUntil(() => app.texts().includes("Renderer: auto"));
+  });
+
+  test("showcases Color Emoji, Ligatures, Kitty Graphics image, Auto Links, OSC 133 prompts, and Context Menu", async () => {
+    const app = await open("./App.tsx", { width: 1100, height: 720 });
+    await app.waitFor("id:ghostty-terminal");
+
+    await app.press("id:btn-emoji-ligatures");
+    await app.press("id:btn-kitty-image");
+    await app.press("id:btn-links");
+
+    // Navigate OSC 133 prompts
+    await app.press("id:btn-prev-prompt");
+    await app.waitFor("id:event-banner");
+    await app.press("id:btn-next-prompt");
+
+    // Open & act on built-in <TerminalContextMenu>
+    await app.press("id:btn-context-menu");
+    await app.waitFor("id:terminal-context-menu");
+    expect(app.shows("id:ctx-find")).toBe(true);
+    expect(app.shows("id:ctx-prev-prompt")).toBe(true);
+    expect(app.shows("id:ctx-next-prompt")).toBe(true);
+    await app.press("id:ctx-find");
+    await app.waitFor("id:terminal-context-menu", { state: "gone" });
+    await app.waitFor("id:terminal-search-bar");
+    await app.press("id:terminal-search-close");
+    await app.waitFor("id:terminal-search-bar", { state: "gone" });
   });
 
   test("runs OSC demo and updates title, pwd, progress bar, and notification banner", async () => {
@@ -153,9 +276,7 @@ describe("nsh-ghostty example app E2E", () => {
 
     await app.type("id:terminal-search-input", "needle");
     await app.waitFor("id:terminal-search-count");
-    await app.waitUntil(() =>
-      app.texts().some((t) => /^\d+ match/.test(t)),
-    );
+    await app.waitUntil(() => app.texts().some((t) => /^\d+ match/.test(t)));
 
     await app.press("id:terminal-search-next");
     await app.press("id:terminal-search-prev");
@@ -173,18 +294,15 @@ describe("nsh-ghostty example app E2E", () => {
     await app.press("id:btn-zoom-out");
     await app.waitUntil(() => app.texts().includes("13pt"));
 
-    // Switch to Drop-in Provider mode (<GhosttyProvider><Terminal /></GhosttyProvider>)
     await app.press("id:mode-provider");
     await app.waitFor("id:provider-terminal");
     await app.waitFor("id:provider-status-bar");
     expect(app.shows("id:ghostty-terminal")).toBe(false);
 
-    // Run colors demo inside drop-in provider mode
     await app.press("id:btn-colors");
     await app.press("id:btn-reset");
     expect(app.shows("id:provider-terminal")).toBe(true);
 
-    // Switch back to Ghostty Canvas mode and reset
     await app.press("id:mode-canvas");
     await app.waitFor("id:ghostty-terminal");
     await app.press("id:btn-reset");
@@ -195,11 +313,9 @@ describe("nsh-ghostty example app E2E", () => {
     const app = await open("./App.tsx", { width: 1100, height: 720 });
     await app.waitFor("id:ghostty-terminal");
 
-    // Ultra-long 10,000+ char single line & 2,000-line scroll stress
     await app.press("id:btn-long");
     await app.press("id:btn-stress");
 
-    // Search for marker inside stressed scrollback
     await app.press("id:btn-search");
     await app.waitFor("id:terminal-search-bar");
     await app.type("id:terminal-search-input", "STRESS_END");
@@ -208,7 +324,6 @@ describe("nsh-ghostty example app E2E", () => {
     await app.press("id:terminal-search-close");
     await app.waitFor("id:terminal-search-bar", { state: "gone" });
 
-    // Toggle mobile <TerminalTouchBar> and exercise accessory keys
     await app.press("id:btn-touch-bar");
     await app.waitFor("id:terminal-touch-bar");
     await app.press("id:touch-key-ctrl");

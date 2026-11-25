@@ -3,7 +3,7 @@
   "id": "dev.nshghostty.harmonyos",
   "version": "0.1.0",
   "build": 1,
-  "nsh": ">=0.6",
+  "nsh": ">=0.7",
   "appearance": "system",
   "window": {
     "title": "nsh-ghostty HarmonyOS",
@@ -15,12 +15,6 @@
   "capabilities": {
     "clipboard": true,
     "statusBar": true
-  },
-  "rust": "../..",
-  "resolve": {
-    "alias": {
-      "nsh-ghostty": "../../src/index.ts"
-    }
   },
   "dependencies": {
     "nsh-ghostty": {

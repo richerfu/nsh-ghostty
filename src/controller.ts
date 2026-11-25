@@ -1,6 +1,8 @@
 import { batch, signal, type Signal } from "nsh";
 import type {
+  CustomThemeConfig,
   GhosttyTerminalRef,
+  TerminalContextMenuEvent,
   TerminalControllerOptions,
   TerminalNotification,
   TerminalProgress,
@@ -18,13 +20,25 @@ function computeLineHeight(fontSize: number): number {
   return Math.max(Math.round(fontSize * 1.385), fontSize + 3);
 }
 
+/** Normalizes a custom theme string or object to a JSON string (or `null`). */
+export function serializeCustomTheme(
+  theme: string | CustomThemeConfig | null | undefined,
+): string | null {
+  if (theme === null || theme === undefined) return null;
+  if (typeof theme === "string") {
+    return theme.trim().length > 0 ? theme : null;
+  }
+  return JSON.stringify(theme);
+}
+
 /**
  * Reactive controller and imperative handle for `<GhosttyTerminal>`.
  *
  * Exposes NSH signals for terminal metadata (`title()`, `pwd()`, `size()`,
  * `bellCount()`, `progress()`, `selection()`, `lastNotification()`, search
- * state, `theme()`, and `fontSize()`) and forwards imperative operations
- * directly to the attached native `<GhosttyTerminal>` ref.
+ * state, `theme()`, `renderer()`, `ligatures()`, `customTheme()`,
+ * `postProcessShader()`, `contextMenu()`, and `fontSize()`) and forwards
+ * imperative operations directly to the attached native `<GhosttyTerminal>` ref.
  */
 export class TerminalController {
   private nativeRef: GhosttyTerminalRef | null = null;
@@ -47,6 +61,10 @@ export class TerminalController {
   private readonly _theme: Signal<TerminalThemeName>;
   private readonly _renderer: Signal<TerminalRendererMode>;
   private readonly _fontSize: Signal<number>;
+  private readonly _ligatures: Signal<boolean>;
+  private readonly _customTheme: Signal<string | null>;
+  private readonly _postProcessShader: Signal<string | null>;
+  private readonly _contextMenu: Signal<TerminalContextMenuEvent | null>;
 
   constructor(options: TerminalControllerOptions = {}) {
     this.minFontSize = options.minFontSize ?? DEFAULT_MIN_FONT_SIZE;
@@ -66,6 +84,10 @@ export class TerminalController {
     this._theme = signal<TerminalThemeName>(options.theme ?? "auto");
     this._renderer = signal<TerminalRendererMode>(options.renderer ?? "auto");
     this._fontSize = signal(this.initialFontSize);
+    this._ligatures = signal(options.ligatures ?? true);
+    this._customTheme = signal<string | null>(serializeCustomTheme(options.customTheme));
+    this._postProcessShader = signal<string | null>(options.postProcessShader ?? null);
+    this._contextMenu = signal<TerminalContextMenuEvent | null>(null);
   }
 
   // ---- Reactive accessors --------------------------------------------------
@@ -140,6 +162,26 @@ export class TerminalController {
     return computeLineHeight(this._fontSize());
   }
 
+  /** Whether OpenType programming ligatures are enabled (reactive). */
+  ligatures(): boolean {
+    return this._ligatures();
+  }
+
+  /** Active custom runtime theme JSON string, or `null` (reactive). */
+  customTheme(): string | null {
+    return this._customTheme();
+  }
+
+  /** Active custom WGSL post-process shader source, or `null` (reactive). */
+  postProcessShader(): string | null {
+    return this._postProcessShader();
+  }
+
+  /** Active right-click context menu event payload, or `null` when closed (reactive). */
+  contextMenu(): TerminalContextMenuEvent | null {
+    return this._contextMenu();
+  }
+
   // ---- Internal lifecycle hooks (used by <GhosttyTerminal>) ----------------
 
   /** @internal Attaches the mounted native ref and flushes any buffered writes. */
@@ -195,7 +237,12 @@ export class TerminalController {
   /** @internal Updates reactive progress bar state from `onProgress`. */
   _onProgress(state: string, progress: number): void {
     const normalized = state.toLowerCase();
-    if (normalized === "remove" || normalized === "removed" || normalized === "none" || normalized === "hidden") {
+    if (
+      normalized === "remove" ||
+      normalized === "removed" ||
+      normalized === "none" ||
+      normalized === "hidden"
+    ) {
       this._progress.set(null);
     } else {
       this._progress.set({ state, progress });
@@ -210,6 +257,11 @@ export class TerminalController {
   /** @internal Updates reactive last notification from `onNotification`. */
   _onNotification(title: string, body: string): void {
     this._lastNotification.set({ title, body });
+  }
+
+  /** @internal Stores active context menu trigger coordinates & selection. */
+  _onContextMenu(event: TerminalContextMenuEvent): void {
+    this._contextMenu.set(event);
   }
 
   // ---- Imperative terminal actions -----------------------------------------
@@ -246,6 +298,7 @@ export class TerminalController {
       this._selection.set("");
       this._lastNotification.set(null);
       this._searchMatches.set(0);
+      this._contextMenu.set(null);
     });
   }
 
@@ -269,6 +322,11 @@ export class TerminalController {
     this.nativeRef?.paste(text);
   }
 
+  /** Replies to an OSC 52 clipboard read request with `text`. */
+  replyClipboardRead(text: string): void {
+    this.nativeRef?.replyClipboardRead(text);
+  }
+
   /** Scrolls viewport by `delta` lines (negative = up, positive = down). */
   scrollLines(delta: number): void {
     this.nativeRef?.scrollLines(delta);
@@ -282,6 +340,52 @@ export class TerminalController {
   /** Scrolls viewport to the live bottom screen. */
   scrollToBottom(): void {
     this.nativeRef?.scrollToBottom();
+  }
+
+  // ---- OSC 133 Semantic Prompts & Auto-Detected Links ----------------------
+
+  /** Jumps viewport to the previous OSC 133 semantic prompt. */
+  async jumpToPrevPrompt(): Promise<boolean> {
+    if (!this.nativeRef) return false;
+    return this.nativeRef.jumpToPrevPrompt();
+  }
+
+  /** Jumps viewport to the next OSC 133 semantic prompt. */
+  async jumpToNextPrompt(): Promise<boolean> {
+    if (!this.nativeRef) return false;
+    return this.nativeRef.jumpToNextPrompt();
+  }
+
+  /** Selects the OSC 133 command output block containing `(col, row)`. */
+  async selectCommandOutput(col: number, row: number): Promise<string> {
+    if (!this.nativeRef) return "";
+    const text = await this.nativeRef.selectCommandOutput(col, row);
+    if (text) {
+      this._selection.set(text);
+    }
+    return text;
+  }
+
+  /** Resolves with the OSC 8 or auto-detected URL/file-path link at `(col, row)`. */
+  async linkAt(col: number, row: number): Promise<string | null> {
+    if (!this.nativeRef) return null;
+    return this.nativeRef.linkAt(col, row);
+  }
+
+  // ---- Context Menu --------------------------------------------------------
+
+  /** Opens the built-in `<TerminalContextMenu>` overlay at `(event.x, event.y)`. */
+  openContextMenu(event?: Partial<TerminalContextMenuEvent>): void {
+    this._contextMenu.set({
+      x: event?.x ?? 24,
+      y: event?.y ?? 24,
+      selection: event?.selection ?? this._selection(),
+    });
+  }
+
+  /** Closes the built-in `<TerminalContextMenu>` overlay. */
+  closeContextMenu(): void {
+    this._contextMenu.set(null);
   }
 
   // ---- Search --------------------------------------------------------------
@@ -410,14 +514,38 @@ export class TerminalController {
 
   // ---- Visual preferences --------------------------------------------------
 
-  /** Switches the active terminal theme preset. */
+  /** Switches the active terminal theme preset (clears any active custom theme override). */
   setTheme(theme: TerminalThemeName): void {
-    this._theme.set(theme);
+    batch(() => {
+      this._customTheme.set(null);
+      this._theme.set(theme);
+    });
+  }
+
+  /** Applies (or clears with `null`) a custom runtime theme JSON patch on the terminal. */
+  async setCustomTheme(
+    theme: string | CustomThemeConfig | null,
+  ): Promise<boolean> {
+    const serialized = serializeCustomTheme(theme);
+    this._customTheme.set(serialized);
+    if (!serialized) return true;
+    if (!this.nativeRef) return true;
+    return this.nativeRef.setCustomTheme(serialized);
   }
 
   /** Switches the rendering backend mode (`"auto" | "gpu" | "canvas"`). */
   setRenderer(mode: TerminalRendererMode): void {
     this._renderer.set(mode);
+  }
+
+  /** Toggles OpenType programming ligatures (`->`, `=>`, `!=`, `===`). */
+  setLigatures(enabled: boolean): void {
+    this._ligatures.set(enabled);
+  }
+
+  /** Sets or clears the custom WGSL post-process fragment shader (`null` disables). */
+  setPostProcessShader(wgsl: string | null): void {
+    this._postProcessShader.set(wgsl && wgsl.trim().length > 0 ? wgsl : null);
   }
 
   /** Sets an explicit font size (clamped to `[minFontSize, maxFontSize]`). */

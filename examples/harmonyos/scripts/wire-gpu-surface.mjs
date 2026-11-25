@@ -129,8 +129,8 @@ function main() {
   let indexEts = fs.readFileSync(indexPath, "utf8");
   if (!indexEts.includes("registerGhosttyGpuSurface")) {
     indexEts = indexEts.replace(
-      /import \{ NshSurface, prepareWebEngine \} from "@nsh\/harmonyos";/,
-      `import { NshSurface, prepareWebEngine } from "@nsh/harmonyos";\nimport { registerGhosttyGpuSurface } from "./GhosttyGpuSurface";`,
+      /import \{ NshSurface([^}]*)\} from "@nsh\/harmonyos";/,
+      `import { NshSurface$1} from "@nsh/harmonyos";\nimport { registerGhosttyGpuSurface } from "./GhosttyGpuSurface";`,
     );
     indexEts = indexEts.replace(
       /aboutToAppear\(\): void \{/,

@@ -1,0 +1,6 @@
+{
+  "name": "libnsh_ghostty_ohos_surface.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "Reusable HarmonyOS XComponent 120Hz GPU surface bridge for nsh-ghostty"
+}

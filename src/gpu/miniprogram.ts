@@ -3,16 +3,19 @@
  *
  * Accepts either a `<canvas type="webgl2">` node (preferred GPU path via
  * {@link WebGL2TerminalRenderer}) OR a `<canvas type="2d">` node (automatic fallback for older
- * Mini-Program runtimes lacking WebGL 2). Consumes binary `GHFR` packets from
- * `GhosttySession.gpuPacket()` or a WebSocket stream, and translates Mini-Program touch, scroll,
- * and soft-keyboard events into structured terminal actions.
+ * Mini-Program runtimes lacking WebGL 2). Consumes binary `GHFR` v1 & v2 packets (including
+ * Color Emoji and Kitty Graphics inline images) from `GhosttySession.gpuPacket()` or a WebSocket
+ * stream, and translates Mini-Program touch, scroll, and soft-keyboard events into structured
+ * terminal actions.
  */
 
 import {
   GLYPH_FLAG,
+  IMAGE_LAYER,
   QUAD_KIND,
   decodeGpuFramePacket,
   type DecodedGpuScene,
+  type GpuImageLayer,
 } from "./packet";
 import {
   WebGL2TerminalRenderer,
@@ -40,7 +43,7 @@ export interface MiniProgramTerminalOptions {
   /** Monospace font family for glyph rasterization. */
   fontFamily?: string;
   /**
-   * Host offscreen 2D canvas factory required by WebGL 2 glyph atlas on Mini-Programs:
+   * Host offscreen 2D canvas factory required by WebGL 2 glyph atlas & Canvas 2D Kitty image blits:
    * - WeChat: `(w, h) => wx.createOffscreenCanvas({ type: "2d", width: w, height: h })`
    * - Alipay: `(w, h) => my.createOffscreenCanvas(w, h)`
    */
@@ -74,18 +77,20 @@ export interface MiniProgramRenderResult {
   revision: number;
   quadCount: number;
   glyphRunCount: number;
+  imageCount: number;
   drawCalls: number;
 }
 
 /**
  * Mini-Program terminal surface adapter supporting WebGL 2 GPU acceleration with automatic
- * Canvas 2D fallback and touch/keyboard input translation.
+ * Canvas 2D fallback, Kitty Graphics inline image rendering, and touch/keyboard translation.
  */
 export class MiniProgramTerminalAdapter {
   readonly backend: MiniProgramRenderBackend;
   private readonly canvas: MiniProgramCanvasLike;
   private readonly webgl2: WebGL2TerminalRenderer | null;
   private readonly ctx2d: Canvas2DContextLike | null;
+  private readonly createOffscreenCanvas?: Offscreen2DCanvasFactory;
   private readonly fontFamily: string;
   private readonly onAction?: (action: MiniProgramTerminalAction) => void;
 
@@ -100,6 +105,7 @@ export class MiniProgramTerminalAdapter {
     this.canvas = options.canvas;
     this.pixelRatio = Math.max(0.5, Math.min(4, options.pixelRatio ?? 1));
     this.fontFamily = options.fontFamily ?? "Menlo, Consolas, monospace";
+    this.createOffscreenCanvas = options.createOffscreenCanvas;
     this.onAction = options.onAction;
 
     const preferWebGL2 = options.preferWebGL2 ?? true;
@@ -151,7 +157,7 @@ export class MiniProgramTerminalAdapter {
     this.onAction?.({ type: "resize", cols, rows, width: w, height: h });
   }
 
-  /** Decode and render a binary `GHFR` GPU frame packet (from `GhosttySession.gpuPacket()` or WebSocket). */
+  /** Decode and render a binary `GHFR` v1 or v2 GPU frame packet. */
   renderPacket(packetBytes: Uint8Array): MiniProgramRenderResult {
     const scene = decodeGpuFramePacket(packetBytes);
     return this.renderScene(scene);
@@ -176,18 +182,26 @@ export class MiniProgramTerminalAdapter {
         revision: scene.revision,
         quadCount: stats.quadCount,
         glyphRunCount: scene.glyphRuns.length,
+        imageCount: stats.imageCount,
         drawCalls: stats.drawCalls,
       };
     }
 
     const ctx = this.ctx2d!;
-    renderSceneCanvas2D(ctx, scene, this.pixelRatio, this.fontFamily);
+    renderSceneCanvas2D(
+      ctx,
+      scene,
+      this.pixelRatio,
+      this.fontFamily,
+      this.createOffscreenCanvas,
+    );
     return {
       backend: "canvas2d",
       revision: scene.revision,
       quadCount: scene.quadCount,
       glyphRunCount: scene.glyphRuns.length,
-      drawCalls: scene.quadCount + scene.glyphRuns.length + 1,
+      imageCount: scene.images.length,
+      drawCalls: scene.quadCount + scene.glyphRuns.length + scene.images.length + 1,
     };
   }
 
@@ -268,7 +282,19 @@ export class MiniProgramTerminalAdapter {
   }
 
   /** Forward a Mini-Program virtual key bar button (e.g. `"Ctrl+C"`, `"Tab"`, `"Esc"`, `"Up"`). */
-  handleVirtualKey(key: "Ctrl+C" | "Ctrl+D" | "Ctrl+L" | "Tab" | "Esc" | "Enter" | "Up" | "Down" | "Left" | "Right"): MiniProgramTerminalAction {
+  handleVirtualKey(
+    key:
+      | "Ctrl+C"
+      | "Ctrl+D"
+      | "Ctrl+L"
+      | "Tab"
+      | "Esc"
+      | "Enter"
+      | "Up"
+      | "Down"
+      | "Left"
+      | "Right",
+  ): MiniProgramTerminalAction {
     const map: Record<typeof key, string> = {
       "Ctrl+C": "\x03",
       "Ctrl+D": "\x04",
@@ -348,12 +374,89 @@ function rgbaCss(c: [number, number, number, number], alphaScale = 1): string {
   return `rgba(${r},${g},${b},${a.toFixed(4)})`;
 }
 
+function drawCanvas2DImages(
+  ctx: Canvas2DContextLike,
+  scene: DecodedGpuScene,
+  layer: GpuImageLayer,
+  createOffscreenCanvas?: Offscreen2DCanvasFactory,
+): void {
+  if (scene.images.length === 0) return;
+
+  for (let i = 0; i < scene.images.length; i++) {
+    const p = scene.images[i];
+    if (p.layer !== layer) continue;
+    const tex = scene.imageTextures.find(
+      (t) => t.id === p.imageId && t.generation === p.imageGeneration,
+    );
+    if (!tex) continue;
+
+    const [dx, dy, dw, dh] = p.rect;
+    const [u0, v0, u1, v1] = p.uvRect;
+    const sx = u0 * tex.width;
+    const sy = v0 * tex.height;
+    const sw = Math.max(1, (u1 - u0) * tex.width);
+    const sh = Math.max(1, (v1 - v0) * tex.height);
+
+    const factory = createOffscreenCanvas ?? defaultCanvas2DOffscreenFactory();
+    if (factory && typeof ctx.drawImage === "function") {
+      const stage = factory(tex.width, tex.height);
+      const sctx = stage.getContext("2d");
+      if (
+        sctx &&
+        typeof sctx.createImageData === "function" &&
+        typeof sctx.putImageData === "function"
+      ) {
+        const imgData = sctx.createImageData(tex.width, tex.height);
+        imgData.data.set(tex.rgba);
+        sctx.putImageData(imgData, 0, 0);
+        ctx.drawImage(stage, sx, sy, sw, sh, dx, dy, dw, dh);
+        continue;
+      }
+    }
+
+    // Pixel-grid fallback when offscreen canvas blitting is unavailable
+    if (typeof ctx.fillRect === "function" && tex.width > 0 && tex.height > 0) {
+      const sampleStepsX = Math.min(tex.width, 16);
+      const sampleStepsY = Math.min(tex.height, 16);
+      const cellW = dw / sampleStepsX;
+      const cellH = dh / sampleStepsY;
+      for (let py = 0; py < sampleStepsY; py++) {
+        for (let px = 0; px < sampleStepsX; px++) {
+          const ix = Math.min(tex.width - 1, Math.floor(sx + ((px + 0.5) / sampleStepsX) * sw));
+          const iy = Math.min(tex.height - 1, Math.floor(sy + ((py + 0.5) / sampleStepsY) * sh));
+          const off = (iy * tex.width + ix) * 4;
+          const a = tex.rgba[off + 3] / 255;
+          if (a <= 0.004) continue;
+          ctx.fillStyle = `rgba(${tex.rgba[off]},${tex.rgba[off + 1]},${tex.rgba[off + 2]},${a.toFixed(4)})`;
+          ctx.fillRect(dx + px * cellW, dy + py * cellH, Math.ceil(cellW), Math.ceil(cellH));
+        }
+      }
+    }
+  }
+}
+
+function defaultCanvas2DOffscreenFactory(): Offscreen2DCanvasFactory | null {
+  const g = globalThis as {
+    OffscreenCanvas?: new (w: number, h: number) => {
+      width: number;
+      height: number;
+      getContext(type: "2d"): Canvas2DContextLike | null;
+    };
+  };
+  if (typeof g.OffscreenCanvas === "function") {
+    const Ctor = g.OffscreenCanvas;
+    return (w, h) => new Ctor(w, h);
+  }
+  return null;
+}
+
 /** Automatic Canvas 2D fallback renderer for Mini-Program runtimes without WebGL 2. */
 function renderSceneCanvas2D(
   ctx: Canvas2DContextLike,
   scene: DecodedGpuScene,
   pixelRatio: number,
   fontFamily: string,
+  createOffscreenCanvas?: Offscreen2DCanvasFactory,
 ): void {
   ctx.save?.();
   ctx.scale?.(pixelRatio, pixelRatio);
@@ -361,6 +464,9 @@ function renderSceneCanvas2D(
   // Clear background
   ctx.fillStyle = rgbaCss(scene.clearColor);
   ctx.fillRect?.(0, 0, scene.width, scene.height);
+
+  // Pass 3a: Kitty Graphics images below cell backgrounds
+  drawCanvas2DImages(ctx, scene, IMAGE_LAYER.BELOW_BACKGROUND, createOffscreenCanvas);
 
   // Pass 1: Quads
   for (let i = 0; i < scene.quads.length; i++) {
@@ -437,7 +543,11 @@ function renderSceneCanvas2D(
         break;
       }
       case QUAD_KIND.ROUNDED_PILL: {
-        const r = Math.min(w * 0.5, h * 0.5, q.params[0] > 0 ? q.params[0] : Math.min(w, h) * 0.5);
+        const r = Math.min(
+          w * 0.5,
+          h * 0.5,
+          q.params[0] > 0 ? q.params[0] : Math.min(w, h) * 0.5,
+        );
         ctx.fillStyle = css;
         ctx.beginPath?.();
         ctx.moveTo?.(x + r, y);
@@ -458,6 +568,9 @@ function renderSceneCanvas2D(
         ctx.fillRect?.(x, y, w, h);
     }
   }
+
+  // Pass 3b: Kitty Graphics images below text
+  drawCanvas2DImages(ctx, scene, IMAGE_LAYER.BELOW_TEXT, createOffscreenCanvas);
 
   // Pass 2: Glyph runs
   const fontPx = Math.max(8, Math.round(scene.lineHeight * 0.74));
@@ -486,6 +599,9 @@ function renderSceneCanvas2D(
       }
     }
   }
+
+  // Pass 3c: Kitty Graphics images above text
+  drawCanvas2DImages(ctx, scene, IMAGE_LAYER.ABOVE_TEXT, createOffscreenCanvas);
 
   ctx.restore?.();
 }

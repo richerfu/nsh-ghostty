@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "nsh-ghostty",
+      "version": "0.1.0",
+      "path": "../..",
+      "module": "nsh-ghostty/native",
+      "exports": {
+        "nsh-ghostty": "src/index.ts"
+      }
+    }
+  ]
+}

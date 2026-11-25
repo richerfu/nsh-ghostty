@@ -2,8 +2,12 @@
  * Pure-TypeScript WebGL 2 instanced GPU terminal renderer.
  *
  * Uses the exact same GLSL ES 3.00 shaders as `native/src/gpu/shaders.rs` and consumes binary
- * `GHFR` packets decoded by `decodeGpuFramePacket` (uploading `scene.quadBytes` directly to the
- * GPU instance VBO with zero JS object marshaling!).
+ * `GHFR` v1 & v2 packets decoded by `decodeGpuFramePacket` (uploading `scene.quadBytes` directly
+ * to the GPU instance VBO with zero JS object marshaling!):
+ * - **Pass 1**: Instanced quads (backgrounds, highlights, analytic underlines, cursor, scrollbar).
+ * - **Pass 2**: Instanced dual-mode glyphs (alpha-tinted text + full-color RGBA Color Emoji).
+ * - **Pass 3**: Kitty Graphics inline RGBA textures rendered across all 3 Z-layers
+ *   (`BelowBackground`, `BelowText`, `AboveText`).
  *
  * **Zero `window` / `document` globals**: accepts a duck-typed `WebGL2ContextLike` and an
  * `Offscreen2DCanvasFactory` so it runs identically in browsers AND WeChat / Alipay / ByteDance
@@ -13,8 +17,10 @@
 import {
   GLYPH_FLAG,
   GPU_QUAD_STRIDE_BYTES,
+  IMAGE_LAYER,
   decodeGpuFramePacket,
   type DecodedGpuScene,
+  type GpuImageLayer,
 } from "./packet";
 
 /** GLSL ES 3.00 vertex shader for Pass 1 (instanced quads). Matches `QUAD_VERT_GLES3` in Rust. */
@@ -145,7 +151,7 @@ void main() {
 }
 `;
 
-/** GLSL ES 3.00 vertex shader for Pass 2 (instanced glyph atlas quads). */
+/** GLSL ES 3.00 vertex shader for Pass 2 (instanced glyph atlas quads, supporting Color Emoji). */
 export const GLYPH_VERT_GLES3 = `#version 300 es
 precision highp float;
 
@@ -154,9 +160,11 @@ uniform vec4 u_viewport;
 layout(location = 0) in vec4 a_rect;
 layout(location = 1) in vec4 a_uv_rect;
 layout(location = 2) in vec4 a_color;
+layout(location = 3) in float a_is_color;
 
 out vec2 v_uv;
 out vec4 v_color;
+flat out float v_is_color;
 
 vec2 unit_quad(int idx) {
     if (idx == 0) return vec2(0.0, 0.0);
@@ -178,10 +186,11 @@ void main() {
     gl_Position = vec4(ndc, 0.0, 1.0);
     v_uv = mix(a_uv_rect.xy, a_uv_rect.zw, unit);
     v_color = a_color;
+    v_is_color = a_is_color;
 }
 `;
 
-/** GLSL ES 3.00 fragment shader for Pass 2 (instanced glyph atlas quads). */
+/** GLSL ES 3.00 fragment shader for Pass 2 (alpha-tinted text + untinted RGBA Color Emoji). */
 export const GLYPH_FRAG_GLES3 = `#version 300 es
 precision highp float;
 
@@ -189,14 +198,66 @@ uniform sampler2D u_atlas;
 
 in vec2 v_uv;
 in vec4 v_color;
+flat in float v_is_color;
 
 out vec4 frag_color;
 
 void main() {
-    float mask = texture(u_atlas, v_uv).a;
-    float alpha = v_color.a * mask;
+    vec4 tex = texture(u_atlas, v_uv);
+    float alpha = v_color.a * tex.a;
     if (alpha <= 0.001) discard;
-    frag_color = vec4(v_color.rgb, alpha);
+    vec3 rgb = (v_is_color > 0.5) ? tex.rgb : v_color.rgb;
+    frag_color = vec4(rgb, alpha);
+}
+`;
+
+/** GLSL ES 3.00 vertex shader for Pass 3 (Kitty Graphics inline images). */
+export const IMAGE_VERT_GLES3 = `#version 300 es
+precision highp float;
+
+uniform vec4 u_viewport;
+
+layout(location = 0) in vec4 a_rect;
+layout(location = 1) in vec4 a_uv_rect;
+
+out vec2 v_uv;
+
+vec2 unit_quad(int idx) {
+    if (idx == 0) return vec2(0.0, 0.0);
+    if (idx == 1) return vec2(1.0, 0.0);
+    if (idx == 2) return vec2(0.0, 1.0);
+    if (idx == 3) return vec2(0.0, 1.0);
+    if (idx == 4) return vec2(1.0, 0.0);
+    return vec2(1.0, 1.0);
+}
+
+void main() {
+    vec2 unit = unit_quad(gl_VertexID);
+    vec2 pos = a_rect.xy + unit * a_rect.zw;
+    vec2 inv_size = vec2(1.0 / max(u_viewport.x, 1.0), 1.0 / max(u_viewport.y, 1.0));
+    vec2 ndc = vec2(
+        pos.x * inv_size.x * 2.0 - 1.0,
+        1.0 - pos.y * inv_size.y * 2.0
+    );
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_uv = mix(a_uv_rect.xy, a_uv_rect.zw, unit);
+}
+`;
+
+/** GLSL ES 3.00 fragment shader for Pass 3 (Kitty Graphics inline RGBA textures). */
+export const IMAGE_FRAG_GLES3 = `#version 300 es
+precision highp float;
+
+uniform sampler2D u_image;
+
+in vec2 v_uv;
+
+out vec4 frag_color;
+
+void main() {
+    vec4 tex = texture(u_image, v_uv);
+    if (tex.a <= 0.001) discard;
+    frag_color = tex;
 }
 `;
 
@@ -226,7 +287,32 @@ export interface Canvas2DContextLike {
   restore?(): void;
   scale?(x: number, y: number): void;
   setLineDash?(segments: number[]): void;
-  getImageData?(sx: number, sy: number, sw: number, sh: number): { data: Uint8ClampedArray | Uint8Array; width: number; height: number };
+  getImageData?(
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+  ): { data: Uint8ClampedArray | Uint8Array; width: number; height: number };
+  createImageData?(
+    sw: number,
+    sh: number,
+  ): { data: Uint8ClampedArray | Uint8Array; width: number; height: number };
+  putImageData?(
+    imageData: { data: Uint8ClampedArray | Uint8Array; width: number; height: number },
+    dx: number,
+    dy: number,
+  ): void;
+  drawImage?(
+    image: unknown,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+  ): void;
 }
 
 /** Minimal duck-typed offscreen 2D canvas interface (`OffscreenCanvas`, `wx.createOffscreenCanvas`, etc.). */
@@ -236,7 +322,7 @@ export interface Offscreen2DCanvasLike {
   getContext(type: "2d"): Canvas2DContextLike | null;
 }
 
-/** Factory creating a 2D offscreen canvas of `(width, height)` pixels for glyph rasterization. */
+/** Factory creating a 2D offscreen canvas of `(width, height)` pixels for glyph/image staging. */
 export type Offscreen2DCanvasFactory = (width: number, height: number) => Offscreen2DCanvasLike;
 
 /** Minimal duck-typed WebGL 2 context interface (zero DOM lib dependency). */
@@ -373,6 +459,7 @@ export interface WebGL2TerminalOptions {
 export interface WebGL2RenderStats {
   quadCount: number;
   glyphCount: number;
+  imageCount: number;
   drawCalls: number;
   atlasGlyphsCached: number;
 }
@@ -384,11 +471,21 @@ interface AtlasEntry {
   v1: number;
   widthPx: number;
   heightPx: number;
+  isColor: boolean;
 }
 
+interface CachedWebGL2Image {
+  texture: unknown;
+  lastUsedFrame: number;
+}
+
+const GLYPH_FLOATS_PER_INSTANCE = 13; // rect(4) + uv(4) + color(4) + isColor(1)
+const IMAGE_FLOATS_PER_INSTANCE = 8; // rect(4) + uv(4)
+const MAX_CACHED_IMAGES = 128;
+
 /**
- * Shelf-packed WebGL 2 glyph texture atlas rasterizing glyphs onto a reusable 2D scratch canvas
- * and uploading only newly rasterized glyphs via `gl.texSubImage2D`.
+ * Shelf-packed WebGL 2 glyph texture atlas rasterizing glyphs (including full-color RGBA emoji)
+ * onto a reusable 2D scratch canvas and uploading only newly rasterized glyphs via `texSubImage2D`.
  */
 class WebGL2GlyphAtlas {
   readonly size: number;
@@ -453,6 +550,7 @@ class WebGL2GlyphAtlas {
     fontFamily: string,
   ): AtlasEntry | null {
     const qFont = Math.round(fontPx * 2);
+    const isColor = isEmojiChar(ch);
     const key = `${ch}|${bold ? 1 : 0}|${italic ? 1 : 0}|${qFont}`;
     const existing = this.entries.get(key);
     if (existing) return existing;
@@ -467,7 +565,6 @@ class WebGL2GlyphAtlas {
       this.shelfHeight = 0;
     }
     if (this.cursorY + h + 1 > this.size) {
-      // Shelf full: reset cleanly
       this.entries.clear();
       this.cursorX = 1;
       this.cursorY = 1;
@@ -479,7 +576,7 @@ class WebGL2GlyphAtlas {
     this.cursorX += w + 1;
     if (h > this.shelfHeight) this.shelfHeight = h;
 
-    const rgba = this.rasterizeCell(ch, bold, italic, fontPx, w, h, fontFamily);
+    const rgba = this.rasterizeCell(ch, bold, italic, isColor, fontPx, w, h, fontFamily);
     this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
     this.gl.texSubImage2D(
       this.gl.TEXTURE_2D,
@@ -501,6 +598,7 @@ class WebGL2GlyphAtlas {
       v1: (dstY + h) * inv,
       widthPx: w,
       heightPx: h,
+      isColor,
     };
     this.entries.set(key, entry);
     return entry;
@@ -510,6 +608,7 @@ class WebGL2GlyphAtlas {
     ch: string,
     bold: boolean,
     italic: boolean,
+    isColor: boolean,
     fontPx: number,
     w: number,
     h: number,
@@ -523,9 +622,12 @@ class WebGL2GlyphAtlas {
       ctx.fillStyle = "#ffffff";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      const weight = bold ? "bold " : "";
-      const slant = italic ? "italic " : "";
-      ctx.font = `${slant}${weight}${fontPx}px ${fontFamily}`;
+      const weight = bold && !isColor ? "bold " : "";
+      const slant = italic && !isColor ? "italic " : "";
+      const family = isColor
+        ? `"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", ${fontFamily}`
+        : fontFamily;
+      ctx.font = `${slant}${weight}${fontPx}px ${family}`;
       ctx.fillText(ch, 1, h * 0.52);
       const img = ctx.getImageData(0, 0, w, h);
       return img.data instanceof Uint8Array
@@ -533,18 +635,18 @@ class WebGL2GlyphAtlas {
         : new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
     }
 
-    // Minimal deterministic rectangular mask fallback if host provided no 2D offscreen canvas
+    // Minimal deterministic fallback if host provided no 2D offscreen canvas
     const out = new Uint8Array(w * h * 4);
     const padX = Math.max(1, Math.floor(w * 0.18));
     const padY = Math.max(1, Math.floor(h * 0.2));
     for (let y = padY; y < h - padY; y++) {
       for (let x = padX; x < w - padX; x++) {
         const edge = x === padX || x === w - padX - 1 || y === padY || y === h - padY - 1;
-        if (edge) {
+        if (isColor || edge) {
           const i = (y * w + x) * 4;
           out[i] = 255;
-          out[i + 1] = 255;
-          out[i + 2] = 255;
+          out[i + 1] = isColor ? 185 : 255;
+          out[i + 2] = isColor ? 48 : 255;
           out[i + 3] = 255;
         }
       }
@@ -559,8 +661,10 @@ class WebGL2GlyphAtlas {
 }
 
 /**
- * Hardware-accelerated WebGL 2 terminal renderer executing Pass 1 (instanced quads) +
- * Pass 2 (instanced glyph atlas) in **2 draw calls**.
+ * Hardware-accelerated WebGL 2 terminal renderer executing:
+ * - Pass 1 (instanced quads + analytic underlines)
+ * - Pass 2 (instanced dual-mode text + RGBA Color Emoji glyphs)
+ * - Pass 3 (Kitty Graphics inline RGBA images across all 3 Z-layers)
  */
 export class WebGL2TerminalRenderer {
   private readonly gl: WebGL2ContextLike;
@@ -579,7 +683,17 @@ export class WebGL2TerminalRenderer {
   private readonly glyphVao: unknown;
   private readonly glyphVbo: unknown;
   private glyphVboBytes = 0;
-  private glyphFloatBuf = new Float32Array(1024 * 12);
+  private glyphFloatBuf = new Float32Array(1024 * GLYPH_FLOATS_PER_INSTANCE);
+
+  private readonly imageProgram: unknown;
+  private readonly imageViewportLoc: unknown;
+  private readonly imageTexLoc: unknown;
+  private readonly imageVao: unknown;
+  private readonly imageVbo: unknown;
+  private imageVboBytes = 0;
+  private imageFloatBuf = new Float32Array(32 * IMAGE_FLOATS_PER_INSTANCE);
+  private readonly imageCache = new Map<string, CachedWebGL2Image>();
+  private frameCounter = 0;
 
   private readonly atlas: WebGL2GlyphAtlas;
 
@@ -613,14 +727,14 @@ export class WebGL2TerminalRenderer {
     gl.vertexAttribDivisor(3, 1);
     gl.bindVertexArray(null);
 
-    // Pass 2: Instanced Glyphs
+    // Pass 2: Instanced Glyphs (alpha-tinted text + untinted Color Emoji)
     this.glyphProgram = compileProgram(gl, GLYPH_VERT_GLES3, GLYPH_FRAG_GLES3);
     this.glyphViewportLoc = gl.getUniformLocation(this.glyphProgram, "u_viewport");
     this.glyphAtlasLoc = gl.getUniformLocation(this.glyphProgram, "u_atlas");
     this.glyphVao = gl.createVertexArray();
     this.glyphVbo = gl.createBuffer();
 
-    const glyphStride = 12 * 4; // rect(4) + uv(4) + color(4) floats = 48 bytes
+    const glyphStride = GLYPH_FLOATS_PER_INSTANCE * 4; // 52 bytes
     gl.bindVertexArray(this.glyphVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.glyphVbo);
     gl.enableVertexAttribArray(0);
@@ -634,6 +748,29 @@ export class WebGL2TerminalRenderer {
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 4, gl.FLOAT, false, glyphStride, 32);
     gl.vertexAttribDivisor(2, 1);
+
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, glyphStride, 48);
+    gl.vertexAttribDivisor(3, 1);
+    gl.bindVertexArray(null);
+
+    // Pass 3: Kitty Graphics Inline Images
+    this.imageProgram = compileProgram(gl, IMAGE_VERT_GLES3, IMAGE_FRAG_GLES3);
+    this.imageViewportLoc = gl.getUniformLocation(this.imageProgram, "u_viewport");
+    this.imageTexLoc = gl.getUniformLocation(this.imageProgram, "u_image");
+    this.imageVao = gl.createVertexArray();
+    this.imageVbo = gl.createBuffer();
+
+    const imageStride = IMAGE_FLOATS_PER_INSTANCE * 4; // 32 bytes
+    gl.bindVertexArray(this.imageVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.imageVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, imageStride, 0);
+    gl.vertexAttribDivisor(0, 1);
+
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, imageStride, 16);
+    gl.vertexAttribDivisor(1, 1);
     gl.bindVertexArray(null);
 
     this.atlas = new WebGL2GlyphAtlas(
@@ -648,13 +785,13 @@ export class WebGL2TerminalRenderer {
     this.devicePixelRatio = Math.max(0.5, Math.min(4, dpr));
   }
 
-  /** Decode and render a binary `GHFR` packet in one step. */
+  /** Decode and render a binary `GHFR` v1 or v2 packet in one step. */
   renderPacket(packetBytes: Uint8Array): WebGL2RenderStats {
     const scene = decodeGpuFramePacket(packetBytes);
     return this.renderScene(scene);
   }
 
-  /** Render a {@link DecodedGpuScene} in up to 2 instanced WebGL 2 draw calls. */
+  /** Render a {@link DecodedGpuScene} across all 3 Z-ordered passes. */
   renderScene(scene: DecodedGpuScene): WebGL2RenderStats {
     const gl = this.gl;
     const dpr = this.devicePixelRatio;
@@ -662,6 +799,12 @@ export class WebGL2TerminalRenderer {
     const logicalH = Math.max(1, scene.height);
     const physW = Math.max(1, Math.round(logicalW * dpr));
     const physH = Math.max(1, Math.round(logicalH * dpr));
+    this.frameCounter += 1;
+
+    // Upload any new Kitty Graphics textures into GPU cache
+    if (scene.imageTextures.length > 0) {
+      this.syncImageTextures(scene);
+    }
 
     gl.viewport(0, 0, physW, physH);
     gl.enable(gl.BLEND);
@@ -681,6 +824,15 @@ export class WebGL2TerminalRenderer {
 
     let drawCalls = 0;
 
+    // Pass 3a: Kitty Graphics images below cell backgrounds
+    drawCalls += this.renderImageLayer(
+      IMAGE_LAYER.BELOW_BACKGROUND,
+      scene,
+      logicalW,
+      logicalH,
+      dpr,
+    );
+
     // Pass 1: Zero-copy packed QuadInstance upload & instanced draw
     if (scene.quadCount > 0) {
       gl.useProgram(this.quadProgram);
@@ -697,7 +849,10 @@ export class WebGL2TerminalRenderer {
       drawCalls += 1;
     }
 
-    // Pass 2: Build glyph instances & draw from shelf-packed atlas
+    // Pass 3b: Kitty Graphics images above backgrounds and below text
+    drawCalls += this.renderImageLayer(IMAGE_LAYER.BELOW_TEXT, scene, logicalW, logicalH, dpr);
+
+    // Pass 2: Build glyph instances (text + Color Emoji) & draw from shelf-packed atlas
     const fontPx = Math.max(8, Math.min(96, scene.lineHeight * 0.74)) * dpr;
     const cellWPx = scene.cellWidth * dpr;
     const cellHPx = scene.lineHeight * dpr;
@@ -725,13 +880,13 @@ export class WebGL2TerminalRenderer {
             this.fontFamily,
           );
           if (entry) {
-            const neededFloats = (glyphCount + 1) * 12;
+            const neededFloats = (glyphCount + 1) * GLYPH_FLOATS_PER_INSTANCE;
             if (neededFloats > this.glyphFloatBuf.length) {
               const next = new Float32Array(this.glyphFloatBuf.length * 2);
               next.set(this.glyphFloatBuf);
               this.glyphFloatBuf = next;
             }
-            const base = glyphCount * 12;
+            const base = glyphCount * GLYPH_FLOATS_PER_INSTANCE;
             this.glyphFloatBuf[base] = run.x + cellCol * scene.cellWidth - invDpr;
             this.glyphFloatBuf[base + 1] = run.y - invDpr;
             this.glyphFloatBuf[base + 2] = entry.widthPx * invDpr;
@@ -746,6 +901,7 @@ export class WebGL2TerminalRenderer {
             this.glyphFloatBuf[base + 9] = run.color[1];
             this.glyphFloatBuf[base + 10] = run.color[2];
             this.glyphFloatBuf[base + 11] = alpha;
+            this.glyphFloatBuf[base + 12] = entry.isColor ? 1.0 : 0.0;
             glyphCount += 1;
           }
         }
@@ -754,7 +910,7 @@ export class WebGL2TerminalRenderer {
     }
 
     if (glyphCount > 0) {
-      const uploadView = this.glyphFloatBuf.subarray(0, glyphCount * 12);
+      const uploadView = this.glyphFloatBuf.subarray(0, glyphCount * GLYPH_FLOATS_PER_INSTANCE);
       gl.useProgram(this.glyphProgram);
       gl.uniform4f(this.glyphViewportLoc, logicalW, logicalH, dpr, 0);
       gl.activeTexture(gl.TEXTURE0);
@@ -772,26 +928,135 @@ export class WebGL2TerminalRenderer {
       drawCalls += 1;
     }
 
+    // Pass 3c: Kitty Graphics images above terminal text
+    drawCalls += this.renderImageLayer(IMAGE_LAYER.ABOVE_TEXT, scene, logicalW, logicalH, dpr);
+
     gl.bindVertexArray(null);
 
     return {
       quadCount: scene.quadCount,
       glyphCount,
+      imageCount: scene.images.length,
       drawCalls,
       atlasGlyphsCached: this.atlas.cachedCount,
     };
   }
 
-  /** Release all GPU programs, buffers, vertex arrays, and glyph atlas texture. */
+  private syncImageTextures(scene: DecodedGpuScene): void {
+    const gl = this.gl;
+    for (let i = 0; i < scene.imageTextures.length; i++) {
+      const tex = scene.imageTextures[i];
+      const key = `${tex.id}:${tex.generation}`;
+      const existing = this.imageCache.get(key);
+      if (existing) {
+        existing.lastUsedFrame = this.frameCounter;
+        continue;
+      }
+
+      if (this.imageCache.size >= MAX_CACHED_IMAGES) {
+        let oldestKey: string | null = null;
+        let oldestFrame = Infinity;
+        for (const [k, entry] of this.imageCache.entries()) {
+          if (entry.lastUsedFrame < oldestFrame) {
+            oldestFrame = entry.lastUsedFrame;
+            oldestKey = k;
+          }
+        }
+        if (oldestKey !== null) {
+          const evicted = this.imageCache.get(oldestKey);
+          if (evicted) gl.deleteTexture(evicted.texture);
+          this.imageCache.delete(oldestKey);
+        }
+      }
+
+      const handle = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, handle);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        tex.width,
+        tex.height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        tex.rgba,
+      );
+      this.imageCache.set(key, { texture: handle, lastUsedFrame: this.frameCounter });
+    }
+  }
+
+  private renderImageLayer(
+    layer: GpuImageLayer,
+    scene: DecodedGpuScene,
+    logicalW: number,
+    logicalH: number,
+    dpr: number,
+  ): number {
+    if (scene.images.length === 0) return 0;
+    const gl = this.gl;
+    let draws = 0;
+
+    for (let i = 0; i < scene.images.length; i++) {
+      const p = scene.images[i];
+      if (p.layer !== layer) continue;
+      const key = `${p.imageId}:${p.imageGeneration}`;
+      const cached = this.imageCache.get(key);
+      if (!cached) continue;
+      cached.lastUsedFrame = this.frameCounter;
+
+      this.imageFloatBuf[0] = p.rect[0];
+      this.imageFloatBuf[1] = p.rect[1];
+      this.imageFloatBuf[2] = p.rect[2];
+      this.imageFloatBuf[3] = p.rect[3];
+      this.imageFloatBuf[4] = p.uvRect[0];
+      this.imageFloatBuf[5] = p.uvRect[1];
+      this.imageFloatBuf[6] = p.uvRect[2];
+      this.imageFloatBuf[7] = p.uvRect[3];
+
+      const view = this.imageFloatBuf.subarray(0, IMAGE_FLOATS_PER_INSTANCE);
+      gl.useProgram(this.imageProgram);
+      gl.uniform4f(this.imageViewportLoc, logicalW, logicalH, dpr, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, cached.texture);
+      gl.uniform1i(this.imageTexLoc, 0);
+
+      gl.bindVertexArray(this.imageVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.imageVbo);
+      if (view.byteLength > this.imageVboBytes) {
+        this.imageVboBytes = nextPow2(view.byteLength);
+        gl.bufferData(gl.ARRAY_BUFFER, this.imageVboBytes, gl.STREAM_DRAW);
+      }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+      draws += 1;
+    }
+
+    return draws;
+  }
+
+  /** Release all GPU programs, buffers, vertex arrays, cached Kitty textures, and glyph atlas. */
   dispose(): void {
     const gl = this.gl;
     this.atlas.dispose();
+    for (const entry of this.imageCache.values()) {
+      gl.deleteTexture(entry.texture);
+    }
+    this.imageCache.clear();
     gl.deleteBuffer(this.quadVbo);
     gl.deleteVertexArray(this.quadVao);
     gl.deleteProgram(this.quadProgram);
     gl.deleteBuffer(this.glyphVbo);
     gl.deleteVertexArray(this.glyphVao);
     gl.deleteProgram(this.glyphProgram);
+    gl.deleteBuffer(this.imageVbo);
+    gl.deleteVertexArray(this.imageVao);
+    gl.deleteProgram(this.imageProgram);
   }
 }
 
@@ -802,30 +1067,27 @@ function compileProgram(
 ): unknown {
   const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
   const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
-  const program = gl.createProgram();
-  gl.attachShader(program, vs);
-  gl.attachShader(program, fs);
-  gl.linkProgram(program);
-  const ok = gl.getProgramParameter(program, gl.LINK_STATUS);
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  const ok = gl.getProgramParameter(prog, gl.LINK_STATUS);
   gl.deleteShader(vs);
   gl.deleteShader(fs);
   if (!ok) {
-    const log = gl.getProgramInfoLog(program) ?? "unknown link error";
-    gl.deleteProgram(program);
+    const log = gl.getProgramInfoLog(prog) ?? "unknown link error";
+    gl.deleteProgram(prog);
     throw new Error(`WebGL2 program link failed: ${log}`);
   }
-  return program;
+  return prog;
 }
 
-function compileShader(
-  gl: WebGL2ContextLike,
-  type: number,
-  source: string,
-): unknown {
+function compileShader(gl: WebGL2ContextLike, type: number, source: string): unknown {
   const shader = gl.createShader(type);
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+  const ok = gl.getShaderParameter(shader, gl.COMPILE_STATUS);
+  if (!ok) {
     const log = gl.getShaderInfoLog(shader) ?? "unknown compile error";
     gl.deleteShader(shader);
     throw new Error(`WebGL2 shader compile failed: ${log}`);
@@ -833,8 +1095,14 @@ function compileShader(
   return shader;
 }
 
+function nextPow2(v: number): number {
+  let n = 64;
+  while (n < v) n *= 2;
+  return n;
+}
+
 function defaultOffscreenFactory(): Offscreen2DCanvasFactory | null {
-  const g = globalThis as unknown as {
+  const g = globalThis as {
     OffscreenCanvas?: new (w: number, h: number) => Offscreen2DCanvasLike;
   };
   if (typeof g.OffscreenCanvas === "function") {
@@ -844,13 +1112,31 @@ function defaultOffscreenFactory(): Offscreen2DCanvasFactory | null {
   return null;
 }
 
-function nextPow2(n: number): number {
-  let p = 256;
-  while (p < n) p *= 2;
-  return p;
+/** Returns `true` when `ch` belongs to a Unicode Color Emoji block. */
+export function isEmojiChar(ch: string): boolean {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return false;
+  return (
+    (cp >= 0x231a && cp <= 0x231b) ||
+    (cp >= 0x23e9 && cp <= 0x23f3) ||
+    (cp >= 0x23f8 && cp <= 0x23fa) ||
+    (cp >= 0x2600 && cp <= 0x27bf) ||
+    (cp >= 0x2934 && cp <= 0x2935) ||
+    (cp >= 0x2b05 && cp <= 0x2b07) ||
+    (cp >= 0x2b1b && cp <= 0x2b1c) ||
+    cp === 0x2b50 ||
+    cp === 0x2b55 ||
+    cp === 0x1f004 ||
+    cp === 0x1f0cf ||
+    (cp >= 0x1f170 && cp <= 0x1f251) ||
+    (cp >= 0x1f300 && cp <= 0x1faff)
+  );
 }
 
-/** Fast East Asian Wide / Fullwidth / Emoji heuristic matching terminal 2-cell grid width. */
+/**
+ * East Asian Wide / Emoji width check matching standard terminal 2-column rules
+ * with zero external dependencies.
+ */
 export function isWideChar(ch: string): boolean {
   const cp = ch.codePointAt(0);
   if (cp === undefined || cp < 0x1100) return false;

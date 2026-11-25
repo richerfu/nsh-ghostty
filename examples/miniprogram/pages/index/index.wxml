@@ -1,0 +1,88 @@
+<view class="page">
+  <!-- Header & Telemetry -->
+  <view class="toolbar">
+    <view class="brand-row">
+      <text class="brand">👻 nsh-ghostty</text>
+      <text class="badge">{{backendLabel}}</text>
+      <text class="badge badge-muted">{{fpsLabel}}</text>
+    </view>
+    <view class="controls-row">
+      <button
+        class="chip {{streamMode === 'demo' ? 'chip-active' : ''}}"
+        size="mini"
+        bindtap="onToggleStreamMode"
+      >
+        {{streamMode === 'demo' ? 'Demo GHFR' : 'WebSocket'}}
+      </button>
+      <button class="chip" size="mini" bindtap="onCycleTheme">
+        {{themeName}}
+      </button>
+      <button class="chip" size="mini" bindtap="onRunBench">
+        60f Bench
+      </button>
+      <button class="chip" size="mini" bindtap="onClear">
+        Reset
+      </button>
+    </view>
+  </view>
+
+  <!-- Optional WebSocket endpoint bar when in live WebSocket stream mode -->
+  <view class="ws-bar" wx:if="{{streamMode === 'ws'}}">
+    <input
+      class="ws-input"
+      value="{{wsUrl}}"
+      placeholder="wss://host/ghfr"
+      bindinput="onWsUrlInput"
+    />
+    <button class="chip chip-active" size="mini" bindtap="onConnectWs">
+      {{wsConnected ? 'Disconnect' : 'Connect'}}
+    </button>
+  </view>
+
+  <!-- Hardware WebGL 2 Canvas (preferred GPU path, auto-fallback to 2D canvas) -->
+  <view class="canvas-wrap">
+    <canvas
+      id="ghosttyCanvas"
+      type="{{canvasType}}"
+      class="terminal-canvas"
+      bindtouchstart="onTouchStart"
+      bindtouchmove="onTouchMove"
+      bindtouchend="onTouchEnd"
+    />
+  </view>
+
+  <!-- Hidden soft-keyboard input triggered on tap -->
+  <input
+    class="hidden-input"
+    focus="{{inputFocused}}"
+    value="{{inputDraft}}"
+    confirm-type="send"
+    bindinput="onTextInput"
+    bindconfirm="onTextConfirm"
+    bindblur="onInputBlur"
+  />
+
+  <!-- Virtual Mobile Accessory Bar -->
+  <view class="touch-bar">
+    <button
+      class="key {{ctrlArmed ? 'key-active' : ''}}"
+      size="mini"
+      bindtap="onToggleCtrl"
+    >
+      CTRL
+    </button>
+    <button class="key" size="mini" data-seq="ESC" bindtap="onVirtualKey">ESC</button>
+    <button class="key" size="mini" data-seq="TAB" bindtap="onVirtualKey">TAB</button>
+    <button class="key" size="mini" data-seq="CTRL_C" bindtap="onVirtualKey">^C</button>
+    <button class="key" size="mini" data-seq="UP" bindtap="onVirtualKey">↑</button>
+    <button class="key" size="mini" data-seq="DOWN" bindtap="onVirtualKey">↓</button>
+    <button class="key" size="mini" data-seq="LEFT" bindtap="onVirtualKey">←</button>
+    <button class="key" size="mini" data-seq="RIGHT" bindtap="onVirtualKey">→</button>
+  </view>
+
+  <!-- Status Footer -->
+  <view class="status-bar">
+    <text class="status-text">{{statusText}}</text>
+    <text class="status-meta">{{gridLabel}} · {{packetBytes}} B</text>
+  </view>
+</view>

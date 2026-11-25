@@ -1,5 +1,5 @@
 /**
- * Zero-copy `DataView` decoder for binary `GHFR` GPU frame packets emitted by
+ * Zero-copy `DataView` decoder for binary `GHFR` v1 & v2 GPU frame packets emitted by
  * `native/src/gpu/packet.rs` (`GhosttySession.gpuPacket()`, `GhosttyTerminal.gpuPacket()`,
  * and the C-ABI `nsh_ghostty_surface_packet_encode`).
  *
@@ -10,8 +10,11 @@
 /** Four-byte ASCII magic prefix (`"GHFR"`). */
 export const GPU_PACKET_MAGIC = "GHFR" as const;
 
-/** Supported `GHFR` binary wire protocol version. */
-export const GPU_PACKET_VERSION = 1 as const;
+/** Legacy `GHFR` v1 binary wire protocol version (decoded transparently). */
+export const GPU_PACKET_VERSION_V1 = 1 as const;
+
+/** Current `GHFR` v2 binary wire protocol version (adds Kitty Graphics images, ligatures & post-process). */
+export const GPU_PACKET_VERSION = 2 as const;
 
 /** Fixed byte length of the `GHFR` packet header. */
 export const GPU_PACKET_HEADER_BYTES = 64 as const;
@@ -21,6 +24,34 @@ export const GPU_QUAD_STRIDE_BYTES = 48 as const;
 
 /** Fixed byte header per serialized glyph run before its UTF-8 string bytes. */
 export const GPU_GLYPH_RUN_HEADER_BYTES = 36 as const;
+
+/** Fixed byte header per serialized Kitty Graphics image texture before its RGBA8 pixel bytes. */
+export const GPU_IMAGE_TEXTURE_HEADER_BYTES = 24 as const;
+
+/** Fixed byte length per serialized Kitty Graphics image placement (52 bytes). */
+export const GPU_IMAGE_PLACEMENT_BYTES = 52 as const;
+
+/** Header flag bitmask bits in `GHFR` v2 (bytes `6..8`). */
+export const PACKET_FLAG = {
+  /** OpenType programming ligatures enabled for text shaping. */
+  LIGATURES: 1 << 0,
+  /** Inline Kitty Graphics image section follows glyph runs. */
+  HAS_IMAGES: 1 << 1,
+  /** Custom WGSL post-process snippet follows image/glyph sections. */
+  HAS_POST_PROCESS: 1 << 2,
+} as const;
+
+/** Z-order rendering layer discriminants for Kitty Graphics placements. */
+export const IMAGE_LAYER = {
+  /** Drawn beneath cell backgrounds (`z < i32::MIN / 2`). */
+  BELOW_BACKGROUND: 0,
+  /** Drawn above cell backgrounds and beneath terminal text (`i32::MIN / 2 <= z < 0`). */
+  BELOW_TEXT: 1,
+  /** Drawn above terminal text (`z >= 0`). */
+  ABOVE_TEXT: 2,
+} as const;
+
+export type GpuImageLayer = (typeof IMAGE_LAYER)[keyof typeof IMAGE_LAYER];
 
 /** Terminal renderer selection mode matching Rust `TerminalRendererMode`. */
 export type TerminalRendererMode = "auto" | "gpu" | "canvas";
@@ -78,6 +109,36 @@ export interface GpuGlyphRun {
   text: string;
 }
 
+/** Decoded straight-alpha RGBA8 texture referenced by inline Kitty Graphics placements. */
+export interface GpuImageTexture {
+  /** Unique image identifier matching `GpuImagePlacement.imageId`. */
+  id: number;
+  /** Monotonic generation stamp for GPU texture cache invalidation. */
+  generation: number;
+  /** Texture width in pixels. */
+  width: number;
+  /** Texture height in pixels. */
+  height: number;
+  /** Zero-copy view of `width * height * 4` straight-alpha RGBA8 pixels inside the packet. */
+  rgba: Uint8Array;
+}
+
+/** Positioned inline Kitty Graphics image placement in logical terminal coordinates. */
+export interface GpuImagePlacement {
+  /** Image identifier matching `GpuImageTexture.id`. */
+  imageId: number;
+  /** Generation stamp matching `GpuImageTexture.generation`. */
+  imageGeneration: number;
+  /** Destination logical bounds `[x, y, width, height]` in points. */
+  rect: [number, number, number, number];
+  /** Normalized source crop UVs `[u0, v0, u1, v1]` in `0..1`. */
+  uvRect: [number, number, number, number];
+  /** Z-order rendering layer (`IMAGE_LAYER.*`). */
+  layer: GpuImageLayer;
+  /** Fine Z-index within `layer` (lower draws first). */
+  zIndex: number;
+}
+
 /** Decoded GPU terminal scene ready for WebGL 2, Mini-Program Canvas 2D, or custom renderers. */
 export interface DecodedGpuScene {
   /** Monotonic frame revision counter. */
@@ -109,6 +170,23 @@ export interface DecodedGpuScene {
   quads: GpuQuadInstance[];
   /** Decoded styled glyph runs. */
   glyphRuns: GpuGlyphRun[];
+  /** Whether OpenType ligatures are enabled for this scene (always `true` for v1 packets). */
+  ligatures: boolean;
+  /** Visible Kitty Graphics inline image placements sorted by `(layer, zIndex)`. */
+  images: GpuImagePlacement[];
+  /** Decoded RGBA8 textures referenced by `images`. */
+  imageTextures: GpuImageTexture[];
+  /** Optional custom WGSL post-process snippet (or `"crt"` preset) attached to this scene. */
+  postProcessWgsl: string | null;
+}
+
+const MAX_IMAGE_RGBA_BYTES = 64 * 1024 * 1024;
+const MAX_POST_PROCESS_WGSL_BYTES = 256 * 1024;
+
+function readU64Le(view: DataView, offset: number): number {
+  const lo = view.getUint32(offset, true);
+  const hi = view.getUint32(offset + 4, true);
+  return hi * 4294967296 + lo;
 }
 
 /**
@@ -171,11 +249,11 @@ function decodeUtf8(bytes: Uint8Array): string {
 }
 
 /**
- * Decode a binary `GHFR` GPU frame packet produced by Rust `encode_packet` into a
+ * Decode a binary `GHFR` v1 or v2 GPU frame packet produced by Rust `encode_packet` into a
  * {@link DecodedGpuScene}.
  *
  * Uses `DataView` over the input `Uint8Array` with full bounds validation and exposes
- * `quadBytes` as a zero-copy slice for direct WebGL 2 `bufferData` upload.
+ * `quadBytes` and texture `rgba` buffers as zero-copy slices for direct WebGL 2 upload.
  */
 export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < GPU_PACKET_HEADER_BYTES) {
@@ -197,16 +275,14 @@ export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
   }
 
   const version = view.getUint16(4, true);
-  if (version !== GPU_PACKET_VERSION) {
+  if (version !== GPU_PACKET_VERSION_V1 && version !== GPU_PACKET_VERSION) {
     throw new Error(
-      `Unsupported GHFR packet version ${version} (expected ${GPU_PACKET_VERSION})`,
+      `Unsupported GHFR packet version ${version} (expected ${GPU_PACKET_VERSION_V1} or ${GPU_PACKET_VERSION})`,
     );
   }
 
-  // u64 revision read as two u32 halves (avoids BigInt requirement on older Mini-Program VMs)
-  const revLo = view.getUint32(8, true);
-  const revHi = view.getUint32(12, true);
-  const revision = revHi * 4294967296 + revLo;
+  const flags = view.getUint16(6, true);
+  const revision = readU64Le(view, 8);
 
   const cols = view.getUint16(16, true);
   const rows = view.getUint16(18, true);
@@ -281,7 +357,7 @@ export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
       view.getFloat32(offset + 20, true),
       view.getFloat32(offset + 24, true),
     ];
-    const flags = view.getUint32(offset + 28, true);
+    const runFlags = view.getUint32(offset + 28, true);
     const textLen = view.getUint32(offset + 32, true);
     offset += GPU_GLYPH_RUN_HEADER_BYTES;
 
@@ -294,7 +370,123 @@ export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
     const text = decodeUtf8(bytes.subarray(offset, offset + textLen));
     offset += textLen;
 
-    glyphRuns[i] = { col, row, x, y, color, flags, text };
+    glyphRuns[i] = { col, row, x, y, color, flags: runFlags, text };
+  }
+
+  const ligatures =
+    version >= GPU_PACKET_VERSION ? (flags & PACKET_FLAG.LIGATURES) !== 0 : true;
+
+  const imageTextures: GpuImageTexture[] = [];
+  const images: GpuImagePlacement[] = [];
+  if (version >= GPU_PACKET_VERSION && (flags & PACKET_FLAG.HAS_IMAGES) !== 0) {
+    if (offset + 8 > bytes.byteLength) {
+      throw new Error("Truncated GHFR v2 image section header");
+    }
+    const texCount = view.getUint32(offset, true);
+    const placeCount = view.getUint32(offset + 4, true);
+    offset += 8;
+
+    const minImageBytes =
+      texCount * GPU_IMAGE_TEXTURE_HEADER_BYTES + placeCount * GPU_IMAGE_PLACEMENT_BYTES;
+    if (minImageBytes > bytes.byteLength - offset) {
+      throw new Error(
+        `Truncated GHFR v2 image section: need at least ${minImageBytes} bytes, only ${bytes.byteLength - offset} left`,
+      );
+    }
+
+    for (let i = 0; i < texCount; i++) {
+      if (offset + GPU_IMAGE_TEXTURE_HEADER_BYTES > bytes.byteLength) {
+        throw new Error(`Truncated GHFR v2 image texture #${i} header`);
+      }
+      const id = view.getUint32(offset, true);
+      const generation = readU64Le(view, offset + 4);
+      const texW = view.getUint32(offset + 12, true);
+      const texH = view.getUint32(offset + 16, true);
+      const rgbaLen = view.getUint32(offset + 20, true);
+      offset += GPU_IMAGE_TEXTURE_HEADER_BYTES;
+
+      const expected = texW * texH * 4;
+      if (texW === 0 || texH === 0 || rgbaLen !== expected) {
+        throw new Error(
+          `Invalid GHFR v2 image texture #${i}: dims ${texW}x${texH} do not match rgbaLen ${rgbaLen}`,
+        );
+      }
+      if (rgbaLen > MAX_IMAGE_RGBA_BYTES) {
+        throw new Error(`GHFR v2 image texture #${i} exceeds max size (${rgbaLen})`);
+      }
+      if (rgbaLen > bytes.byteLength - offset) {
+        throw new Error(
+          `Truncated GHFR v2 image texture #${i} pixels: need ${rgbaLen} bytes, only ${bytes.byteLength - offset} left`,
+        );
+      }
+      const rgba = bytes.subarray(offset, offset + rgbaLen);
+      offset += rgbaLen;
+      imageTextures.push({ id, generation, width: texW, height: texH, rgba });
+    }
+
+    const placeBytes = placeCount * GPU_IMAGE_PLACEMENT_BYTES;
+    if (placeBytes > bytes.byteLength - offset) {
+      throw new Error(
+        `Truncated GHFR v2 image placements: need ${placeBytes} bytes, only ${bytes.byteLength - offset} left`,
+      );
+    }
+
+    for (let i = 0; i < placeCount; i++) {
+      const imageId = view.getUint32(offset, true);
+      const imageGeneration = readU64Le(view, offset + 4);
+      const rect: [number, number, number, number] = [
+        view.getFloat32(offset + 12, true),
+        view.getFloat32(offset + 16, true),
+        view.getFloat32(offset + 20, true),
+        view.getFloat32(offset + 24, true),
+      ];
+      const uvRect: [number, number, number, number] = [
+        view.getFloat32(offset + 28, true),
+        view.getFloat32(offset + 32, true),
+        view.getFloat32(offset + 36, true),
+        view.getFloat32(offset + 40, true),
+      ];
+      const layerRaw = bytes[offset + 44];
+      if (
+        layerRaw !== IMAGE_LAYER.BELOW_BACKGROUND &&
+        layerRaw !== IMAGE_LAYER.BELOW_TEXT &&
+        layerRaw !== IMAGE_LAYER.ABOVE_TEXT
+      ) {
+        throw new Error(`Invalid GHFR v2 image layer ${layerRaw} in placement #${i}`);
+      }
+      const zIndex = view.getInt32(offset + 48, true);
+      offset += GPU_IMAGE_PLACEMENT_BYTES;
+      images.push({
+        imageId,
+        imageGeneration,
+        rect,
+        uvRect,
+        layer: layerRaw,
+        zIndex,
+      });
+    }
+  }
+
+  let postProcessWgsl: string | null = null;
+  if (version >= GPU_PACKET_VERSION && (flags & PACKET_FLAG.HAS_POST_PROCESS) !== 0) {
+    if (offset + 4 > bytes.byteLength) {
+      throw new Error("Truncated GHFR v2 post-process WGSL length");
+    }
+    const wgslLen = view.getUint32(offset, true);
+    offset += 4;
+    if (wgslLen > MAX_POST_PROCESS_WGSL_BYTES) {
+      throw new Error(`GHFR v2 post-process WGSL exceeds max size (${wgslLen})`);
+    }
+    if (wgslLen > bytes.byteLength - offset) {
+      throw new Error(
+        `Truncated GHFR v2 post-process WGSL: need ${wgslLen} bytes, only ${bytes.byteLength - offset} left`,
+      );
+    }
+    const wgsl = decodeUtf8(bytes.subarray(offset, offset + wgslLen));
+    offset += wgslLen;
+    if (wgsl.length > 0) {
+      postProcessWgsl = wgsl;
+    }
   }
 
   if (offset !== bytes.byteLength) {
@@ -317,5 +509,9 @@ export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
     quadBytes,
     quads,
     glyphRuns,
+    ligatures,
+    images,
+    imageTextures,
+    postProcessWgsl,
   };
 }

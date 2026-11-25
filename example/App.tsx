@@ -8,6 +8,7 @@ import {
   resolveTerminalTheme,
   TERMINAL_THEMES,
   TerminalTouchBar,
+  type CustomThemeConfig,
   type ResolvedTerminalThemeName,
 } from "nsh-ghostty";
 import { DemoShell } from "./DemoShell";
@@ -22,9 +23,25 @@ const PICKER_THEMES: readonly ResolvedTerminalThemeName[] = [
   "gruvbox-dark",
 ];
 
+const SYNTHWAVE_CUSTOM_THEME: CustomThemeConfig = {
+  background: "#1b1433",
+  foreground: "#f4ecff",
+  cursor: "#ff7edb",
+  selectionBackground: "#453175",
+  searchMatchBackground: "#61428a",
+  searchActiveBackground: "#fede5d",
+  palette: {
+    "2": "#72f1b8",
+    "4": "#36f9f6",
+    "5": "#ff7edb",
+    "6": "#36f9f6",
+  },
+};
+
 function App() {
   const mode = signal<DemoMode>("canvas");
   const touchBarOpen = signal(false);
+  const customThemeActive = signal(false);
   const lastEvent = signal("");
   const providerTitle = signal("nsh/base Terminal");
   const providerSize = signal({ cols: 80, rows: 24 });
@@ -32,6 +49,7 @@ function App() {
   const controller = createTerminalController({
     theme: "tokyo-night",
     fontSize: 13,
+    ligatures: true,
   });
 
   const backendSummary = () =>
@@ -67,6 +85,18 @@ function App() {
       providerTitle.set("nsh/base Terminal");
       lastEvent.set("");
       providerShell.start();
+    }
+  };
+
+  const toggleCustomTheme = async () => {
+    if (customThemeActive()) {
+      await controller.setCustomTheme(null);
+      customThemeActive.set(false);
+      lastEvent.set("Custom theme cleared");
+    } else {
+      const ok = await controller.setCustomTheme(SYNTHWAVE_CUSTOM_THEME);
+      customThemeActive.set(ok);
+      lastEvent.set(ok ? "Custom Theme: Synthwave" : "Custom Theme failed");
     }
   };
 
@@ -209,12 +239,15 @@ function App() {
         >
           {PICKER_THEMES.map((id) => {
             const preset = TERMINAL_THEMES[id];
-            const active = () => controller.theme() === id;
+            const active = () => !customThemeActive() && controller.theme() === id;
             return (
               <Button
                 testID={`theme-${id}`}
                 selected={active()}
-                onPress={() => controller.setTheme(id)}
+                onPress={() => {
+                  customThemeActive.set(false);
+                  controller.setTheme(id);
+                }}
                 style={{
                   paddingHorizontal: 8,
                   paddingVertical: 4,
@@ -237,17 +270,47 @@ function App() {
               </Button>
             );
           })}
+
+          <Button
+            testID="btn-custom-theme"
+            selected={customThemeActive()}
+            disabled={mode() !== "canvas"}
+            onPress={() => {
+              void toggleCustomTheme();
+            }}
+            style={{
+              paddingHorizontal: 8,
+              paddingVertical: 4,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: customThemeActive()
+                ? palette().accent
+                : palette().border,
+              backgroundColor: customThemeActive()
+                ? palette().accent
+                : palette().background,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: "bold",
+                color: customThemeActive()
+                  ? palette().accentText
+                  : palette().muted,
+              }}
+            >
+              Custom JSON
+            </Text>
+          </Button>
         </View>
       </View>
 
-      {/* Action Toolbar */}
+      {/* Action Toolbar (Row 1: VT/Graphics Demos, Row 2: Navigation & Controls) */}
       <View
         style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 8,
+          flexDirection: "column",
+          gap: 6,
           paddingHorizontal: 14,
           paddingVertical: 7,
           borderBottomWidth: 1,
@@ -255,6 +318,7 @@ function App() {
           backgroundColor: palette().surface,
         }}
       >
+        {/* Row 1: Protocol & Rendering Demos */}
         <View
           style={{
             flexDirection: "row",
@@ -277,6 +341,60 @@ function App() {
           >
             <Text style={{ fontSize: 12, color: palette().foreground }}>
               Run Colors
+            </Text>
+          </Button>
+
+          <Button
+            testID="btn-emoji-ligatures"
+            onPress={() => {
+              runDemo("emoji");
+              runDemo("ligatures");
+            }}
+            style={{
+              paddingHorizontal: 9,
+              paddingVertical: 4,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: palette().border,
+              backgroundColor: palette().surfaceElevated,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: palette().foreground }}>
+              Emoji & Ligatures
+            </Text>
+          </Button>
+
+          <Button
+            testID="btn-kitty-image"
+            onPress={() => runDemo("image")}
+            style={{
+              paddingHorizontal: 9,
+              paddingVertical: 4,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: palette().border,
+              backgroundColor: palette().surfaceElevated,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: palette().foreground }}>
+              Kitty Image
+            </Text>
+          </Button>
+
+          <Button
+            testID="btn-links"
+            onPress={() => runDemo("links")}
+            style={{
+              paddingHorizontal: 9,
+              paddingVertical: 4,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: palette().border,
+              backgroundColor: palette().surfaceElevated,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: palette().foreground }}>
+              Links
             </Text>
           </Button>
 
@@ -364,148 +482,263 @@ function App() {
               Scroll Stress
             </Text>
           </Button>
-
-          <Button
-            testID="btn-touch-bar"
-            selected={touchBarOpen()}
-            onPress={() => touchBarOpen.update((v) => !v)}
-            style={{
-              paddingHorizontal: 9,
-              paddingVertical: 4,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: touchBarOpen() ? palette().accent : palette().border,
-              backgroundColor: palette().surfaceElevated,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 12,
-                color: touchBarOpen() ? palette().accent : palette().foreground,
-              }}
-            >
-              Touch Keys
-            </Text>
-          </Button>
-
-          <Button
-            testID="btn-search"
-            disabled={mode() !== "canvas"}
-            onPress={() => {
-              if (controller.searchOpen()) {
-                controller.closeSearch();
-              } else {
-                controller.openSearch();
-              }
-            }}
-            style={{
-              paddingHorizontal: 9,
-              paddingVertical: 4,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: controller.searchOpen()
-                ? palette().accent
-                : palette().border,
-              backgroundColor: palette().surfaceElevated,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 12,
-                color: controller.searchOpen()
-                  ? palette().accent
-                  : palette().foreground,
-              }}
-            >
-              Search
-            </Text>
-          </Button>
-
-          <Button
-            testID="btn-zoom-out"
-            onPress={() => controller.zoomOut()}
-            style={{
-              paddingHorizontal: 9,
-              paddingVertical: 4,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: palette().border,
-              backgroundColor: palette().surfaceElevated,
-            }}
-          >
-            <Text style={{ fontSize: 12, color: palette().foreground }}>
-              Zoom -
-            </Text>
-          </Button>
-
-          <Button
-            testID="btn-zoom-in"
-            onPress={() => controller.zoomIn()}
-            style={{
-              paddingHorizontal: 9,
-              paddingVertical: 4,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: palette().border,
-              backgroundColor: palette().surfaceElevated,
-            }}
-          >
-            <Text style={{ fontSize: 12, color: palette().foreground }}>
-              Zoom +
-            </Text>
-          </Button>
-
-          <Button
-            testID="btn-renderer-toggle"
-            disabled={mode() !== "canvas"}
-            onPress={() => {
-              const order = ["auto", "gpu", "canvas"] as const;
-              const next = order[(order.indexOf(controller.renderer()) + 1) % order.length];
-              controller.setRenderer(next);
-              lastEvent.set(`Renderer mode: ${next}`);
-            }}
-            style={{
-              paddingHorizontal: 9,
-              paddingVertical: 4,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: palette().border,
-              backgroundColor: palette().surfaceElevated,
-            }}
-          >
-            <Text style={{ fontSize: 12, color: palette().accent }}>
-              {`Renderer: ${controller.renderer()}`}
-            </Text>
-          </Button>
-
-          <Button
-            testID="btn-reset"
-            onPress={resetActive}
-            style={{
-              paddingHorizontal: 9,
-              paddingVertical: 4,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: palette().border,
-              backgroundColor: palette().surfaceElevated,
-            }}
-          >
-            <Text style={{ fontSize: 12, color: palette().danger }}>Reset</Text>
-          </Button>
         </View>
 
-        <If when={lastEvent().length > 0}>
-          <Text
-            testID="event-banner"
+        {/* Row 2: Prompt Navigation, Overlays, Ligatures, Zoom, Renderer & Event Banner */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <View
             style={{
-              fontSize: 11,
-              color: palette().success,
-              numberOfLines: 1,
+              flexDirection: "row",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 6,
             }}
           >
-            {lastEvent()}
-          </Text>
-        </If>
+            <Button
+              testID="btn-prev-prompt"
+              disabled={mode() !== "canvas"}
+              onPress={() => {
+                void controller.jumpToPrevPrompt().then((jumped) => {
+                  lastEvent.set(jumped ? "Jumped to previous prompt" : "At first prompt");
+                });
+              }}
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().foreground }}>
+                Prev ⌘↑
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-next-prompt"
+              disabled={mode() !== "canvas"}
+              onPress={() => {
+                void controller.jumpToNextPrompt().then((jumped) => {
+                  lastEvent.set(jumped ? "Jumped to next prompt" : "At latest prompt");
+                });
+              }}
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().foreground }}>
+                Next ⌘↓
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-touch-bar"
+              selected={touchBarOpen()}
+              onPress={() => touchBarOpen.update((v) => !v)}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: touchBarOpen() ? palette().accent : palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: touchBarOpen() ? palette().accent : palette().foreground,
+                }}
+              >
+                Touch Keys
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-search"
+              disabled={mode() !== "canvas"}
+              onPress={() => {
+                if (controller.searchOpen()) {
+                  controller.closeSearch();
+                } else {
+                  controller.openSearch();
+                }
+              }}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: controller.searchOpen()
+                  ? palette().accent
+                  : palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: controller.searchOpen()
+                    ? palette().accent
+                    : palette().foreground,
+                }}
+              >
+                Search
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-context-menu"
+              disabled={mode() !== "canvas"}
+              onPress={() => {
+                if (controller.contextMenu()) {
+                  controller.closeContextMenu();
+                } else {
+                  controller.openContextMenu({ x: 32, y: 24 });
+                }
+              }}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: controller.contextMenu()
+                  ? palette().accent
+                  : palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().foreground }}>
+                Menu
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-ligatures-toggle"
+              disabled={mode() !== "canvas"}
+              selected={controller.ligatures()}
+              onPress={() => {
+                const next = !controller.ligatures();
+                controller.setLigatures(next);
+                lastEvent.set(`Ligatures: ${next ? "on" : "off"}`);
+              }}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: controller.ligatures()
+                  ? palette().accent
+                  : palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().foreground }}>
+                {controller.ligatures() ? "Lig: ON" : "Lig: OFF"}
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-zoom-out"
+              onPress={() => controller.zoomOut()}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().foreground }}>
+                Zoom -
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-zoom-in"
+              onPress={() => controller.zoomIn()}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().foreground }}>
+                Zoom +
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-renderer-toggle"
+              disabled={mode() !== "canvas"}
+              onPress={() => {
+                const order = ["auto", "gpu", "canvas"] as const;
+                const next =
+                  order[(order.indexOf(controller.renderer()) + 1) % order.length];
+                controller.setRenderer(next);
+                lastEvent.set(`Renderer mode: ${next}`);
+              }}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().accent }}>
+                {`Renderer: ${controller.renderer()}`}
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-reset"
+              onPress={resetActive}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette().border,
+                backgroundColor: palette().surfaceElevated,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().danger }}>Reset</Text>
+            </Button>
+          </View>
+
+          <If when={lastEvent().length > 0}>
+            <Text
+              testID="event-banner"
+              style={{
+                fontSize: 11,
+                color: palette().success,
+                numberOfLines: 1,
+              }}
+            >
+              {lastEvent()}
+            </Text>
+          </If>
+        </View>
       </View>
 
       {/* Main Terminal Viewport */}
@@ -514,7 +747,10 @@ function App() {
           testID="ghostty-terminal"
           controller={controller}
           showStatusBar
+          showContextMenu
           showTouchBar={touchBarOpen()}
+          autoDetectLinks
+          clipboardRead
           cursorStyle="block"
           cursorBlink={false}
           macosOptionAsAlt="left"
@@ -530,6 +766,17 @@ function App() {
             if (!lastEvent()) {
               lastEvent.set(`OSC 52 clipboard: ${e.text}`);
             }
+          }}
+          onClipboardRead={(e) => {
+            controller.replyClipboardRead("nsh-ghostty-clipboard");
+            lastEvent.set(`OSC 52 read (${e.location}) replied`);
+          }}
+          onCopy={(text) => {
+            lastEvent.set(`Copied ${text.length} chars`);
+          }}
+          onPasteRequest={() => {
+            controller.paste("echo pasted");
+            lastEvent.set("Pasted via context menu");
           }}
           onHyperlinkClick={(e) => {
             lastEvent.set(`Hyperlink: ${e.url}`);
@@ -582,7 +829,11 @@ function App() {
           >
             <Text
               testID="provider-status-label"
-              style={{ fontSize: 11, fontWeight: "bold", color: palette().foreground }}
+              style={{
+                fontSize: 11,
+                fontWeight: "bold",
+                color: palette().foreground,
+              }}
             >
               {`GhosttyProvider · ${providerTitle()}`}
             </Text>

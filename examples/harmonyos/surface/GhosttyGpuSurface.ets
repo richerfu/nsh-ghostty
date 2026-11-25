@@ -45,6 +45,7 @@ class GhosttyGpuComponentInstance {
   private readonly surfaceId: string;
   private sessionId: number = 0;
   private frameRev: number = 0;
+  private postProcessShader: string | null = null;
   private readonly scale: number;
   private closed: boolean = false;
 
@@ -60,21 +61,34 @@ class GhosttyGpuComponentInstance {
     if (this.closed) {
       return;
     }
-    let changed = false;
+    let frameChanged = false;
+    let shaderChanged = false;
     for (const change of changes) {
       if (change.name === "sessionId" && !change.removed && typeof change.value === "number") {
         if (this.sessionId !== change.value) {
           this.sessionId = change.value;
-          changed = true;
+          frameChanged = true;
         }
       } else if (change.name === "frameRev" && !change.removed && typeof change.value === "number") {
         if (this.frameRev !== change.value) {
           this.frameRev = change.value;
-          changed = true;
+          frameChanged = true;
+        }
+      } else if (change.name === "postProcessShader") {
+        const nextShader =
+          change.removed || typeof change.value !== "string" || change.value.length === 0
+            ? null
+            : change.value;
+        if (this.postProcessShader !== nextShader) {
+          this.postProcessShader = nextShader;
+          shaderChanged = true;
         }
       }
     }
-    if (changed && this.sessionId > 0) {
+    if (shaderChanged) {
+      ghosttySurface.setPostProcess(this.surfaceId, this.postProcessShader);
+    }
+    if (frameChanged && this.sessionId > 0) {
       ghosttySurface.syncSurface(this.surfaceId, this.sessionId, this.frameRev, this.scale);
     }
   }
@@ -89,10 +103,11 @@ class GhosttyGpuComponentInstance {
 }
 
 /**
- * Registers the live HarmonyOS XComponent + WgpuTerminalRenderer (Maleoon 916 GLES3)
+ * Registers the reusable HarmonyOS XComponent + WgpuTerminalRenderer (Maleoon GLES3)
  * native component `"nsh-ghostty.surface"` on `surface` and enables `"harmony-xcomponent-wgpu"`
  * in `nsh-ghostty`'s `SurfaceRegistry` so `<GhosttyTerminal renderer="auto" />` renders
- * directly on the hardware GPU at 120 FPS.
+ * directly on the hardware GPU at 120 FPS (with Color Emoji, Ligatures, Kitty Graphics,
+ * and optional WGSL post-process shaders).
  */
 export function registerGhosttyGpuSurface(surface: NshSurface, ui: UIContext): boolean {
   const registered = ghosttySurface.registerBackend();

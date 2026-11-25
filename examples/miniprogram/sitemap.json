@@ -1,0 +1,9 @@
+{
+  "desc": "nsh-ghostty Mini-Program sitemap configuration",
+  "rules": [
+    {
+      "action": "allow",
+      "page": "*"
+    }
+  ]
+}

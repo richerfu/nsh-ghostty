@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  rust-host:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (default gpu)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Clippy (--no-default-features)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
+      - name: Clippy (--features pty)
+        run: cargo clippy --all-targets --features pty -- -D warnings
+
+      - name: Test (default gpu)
+        run: cargo test
+
+      - name: Test (--no-default-features)
+        run: cargo test --no-default-features
+
+      - name: Test (--features pty)
+        run: cargo test --features pty
+
+      - name: Check & run standalone Rust example
+        run: |
+          cargo check --examples
+          cargo run --example rust_terminal
+
+      - name: Verify crates.io package manifest
+        if: matrix.os == 'macos-latest'
+        run: cargo package --list --allow-dirty
+
+  cross-targets:
+    name: Cross-Targets (wasm32 + HarmonyOS OHOS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + cross targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown, aarch64-unknown-linux-ohos
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check wasm32-unknown-unknown (default)
+        run: cargo check --lib --target wasm32-unknown-unknown
+
+      - name: Check wasm32-unknown-unknown (--no-default-features)
+        run: cargo check --lib --target wasm32-unknown-unknown --no-default-features
+
+      - name: Check aarch64-unknown-linux-ohos (wgpu + vte-fallback)
+        run: cargo check --lib --target aarch64-unknown-linux-ohos
+
+  nsh-tsx-and-web:
+    name: NSH TSX, WASM & Mini-Program (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Bun (for WASM & Mini-Program JS smoke tests)
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install NSH 0.7.0 CLI
+        run: |
+          mkdir -p "$HOME/.local/nsh"
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v0.7.0/nsh-macos-arm64.tar.gz" \
+            | tar -xz -C "$HOME/.local/nsh"
+          echo "$HOME/.local/nsh/nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Type-check & E2E test desktop/cross-platform example
+        run: |
+          nsh check example
+          nsh test example/App.test.tsx
+
+      - name: Type-check & E2E test HarmonyOS example
+        run: |
+          nsh check examples/harmonyos
+          nsh test examples/harmonyos/App.test.tsx
+
+      - name: Validate ghostty-vt.wasm loader & Mini-Program demo syntax
+        run: |
+          bun -e '
+            import { GhosttyWasmSession } from "./src/wasm/ghosttyWasm.ts";
+            const s = GhosttyWasmSession.createFallback(80, 24);
+            s.write("\x1b]2;CI\x07Hello WASM\r\n");
+            if (!s.screenText().includes("Hello WASM")) throw new Error("WASM fallback failed");
+            s.dispose();
+            console.log("WASM loader OK");
+          '
+          bun -e '
+            const term = require("./examples/miniprogram/utils/terminal.js");
+            const pkt = term.createDemoPacket(80, 24, 1);
+            const scene = term.decodeGpuFramePacket(pkt);
+            if (scene.cols !== 80 || scene.rows !== 24 || scene.glyphRuns.length === 0) {
+              throw new Error("Mini-Program GHFR demo packet failed");
+            }
+            console.log("Mini-Program GHFR v" + scene.version + " OK:", scene.quads.length, "quads,", scene.glyphRuns.length, "runs,", scene.images.length, "images");
+          '

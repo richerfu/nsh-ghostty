@@ -2,7 +2,16 @@ export { GhosttyTerminal, GhosttyProvider } from "./GhosttyTerminal";
 export { TerminalSearchBar } from "./TerminalSearchBar";
 export { TerminalStatusBar } from "./TerminalStatusBar";
 export { TerminalTouchBar } from "./TerminalTouchBar";
-export { TerminalController, createTerminalController } from "./controller";
+export {
+  TerminalContextMenu,
+  buildTerminalContextMenuItems,
+  type BuildTerminalContextMenuOptions,
+} from "./TerminalContextMenu";
+export {
+  TerminalController,
+  createTerminalController,
+  serializeCustomTheme,
+} from "./controller";
 export {
   TERMINAL_THEMES,
   TERMINAL_THEME_NAMES,
@@ -10,12 +19,40 @@ export {
 } from "./themes";
 export { Ghostty, GhosttySession } from "nsh-ghostty/native";
 export {
+  GhosttyWasmModule,
+  GhosttyWasmSession,
+  loadGhosttyWasm,
+  createGhosttyWasmSession,
+  isPasteSafeFallback,
+  GHOSTTY_RESULT,
+  GHOSTTY_TERMINAL_DATA,
+  GHOSTTY_FORMATTER_OPTION,
+  GHOSTTY_FORMATTER_FORMAT,
+} from "./wasm/ghosttyWasm";
+export type {
+  GhosttyWasmCursor,
+  GhosttyWasmExports,
+  GhosttyWasmSource,
+  LoadGhosttyWasmOptions,
+  WasmImportsLike,
+  WasmInstanceLike,
+  WasmMemoryLike,
+  WasmModuleLike,
+  WasmResponseLike,
+  WasmUrlLike,
+} from "./wasm/ghosttyWasm";
+export {
   decodeGpuFramePacket,
   GPU_PACKET_MAGIC,
   GPU_PACKET_VERSION,
+  GPU_PACKET_VERSION_V1,
   GPU_PACKET_HEADER_BYTES,
   GPU_QUAD_STRIDE_BYTES,
   GPU_GLYPH_RUN_HEADER_BYTES,
+  GPU_IMAGE_TEXTURE_HEADER_BYTES,
+  GPU_IMAGE_PLACEMENT_BYTES,
+  PACKET_FLAG,
+  IMAGE_LAYER,
   QUAD_KIND,
   GLYPH_FLAG,
   WebGL2TerminalRenderer,
@@ -23,6 +60,9 @@ export {
   QUAD_FRAG_GLES3,
   GLYPH_VERT_GLES3,
   GLYPH_FRAG_GLES3,
+  IMAGE_VERT_GLES3,
+  IMAGE_FRAG_GLES3,
+  isEmojiChar,
   isWideChar,
   MiniProgramTerminalAdapter,
   createMiniProgramTerminal,
@@ -31,6 +71,9 @@ export type {
   Canvas2DContextLike,
   DecodedGpuScene,
   GpuGlyphRun,
+  GpuImageLayer,
+  GpuImagePlacement,
+  GpuImageTexture,
   GpuQuadInstance,
   MiniProgramCanvasLike,
   MiniProgramRenderBackend,
@@ -47,12 +90,18 @@ export type {
 } from "./gpu";
 export type {
   CursorStyle,
+  CustomThemeConfig,
+  GhosttyCapabilities,
   GhosttyTerminalProps,
   GhosttyTerminalRef,
   NativeGhosttyTerminalRef,
   OptionAsAltMode,
   ResolvedTerminalThemeName,
+  TerminalClipboardReadEvent,
   TerminalClipboardWriteEvent,
+  TerminalContextMenuAction,
+  TerminalContextMenuEvent,
+  TerminalContextMenuProps,
   TerminalControllerOptions,
   TerminalDataEvent,
   TerminalHyperlinkClickEvent,

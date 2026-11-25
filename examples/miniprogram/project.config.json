@@ -1,0 +1,21 @@
+{
+  "description": "nsh-ghostty WeChat Mini-Program GPU Terminal Demo (GHFR WebGL 2 + Canvas 2D Fallback)",
+  "packOptions": {
+    "ignore": []
+  },
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": false,
+    "newFeature": true,
+    "autoAudits": false,
+    "compileHotReLoad": true
+  },
+  "compileType": "miniprogram",
+  "libVersion": "3.5.0",
+  "appid": "touristappid",
+  "projectname": "nsh-ghostty-miniprogram",
+  "condition": {}
+}

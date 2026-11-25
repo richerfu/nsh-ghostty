@@ -4,6 +4,8 @@ import {
   GhosttyTerminal as NativeGhosttyTerminal,
   type GhosttyTerminalRef as NativeGhosttyTerminalRef,
 } from "nsh-ghostty/native";
+import { serializeCustomTheme } from "./controller";
+import { TerminalContextMenu } from "./TerminalContextMenu";
 import { TerminalSearchBar } from "./TerminalSearchBar";
 import { TerminalStatusBar } from "./TerminalStatusBar";
 import { TerminalTouchBar } from "./TerminalTouchBar";
@@ -19,9 +21,10 @@ export { GhosttyProvider };
 /**
  * Ergonomic Ghostty (`libghostty-vt`) terminal component for Native Shell.
  *
- * Wraps the native `<GhosttyTerminal>` canvas component, optionally binding a
+ * Wraps the native `<GhosttyTerminal>` GPU/Canvas component, optionally binding a
  * `TerminalController` to mirror all VT events into reactive NSH signals and
- * render built-in `<TerminalSearchBar>` and `<TerminalStatusBar>` chrome.
+ * render built-in `<TerminalSearchBar>`, `<TerminalContextMenu>`,
+ * `<TerminalTouchBar>`, and `<TerminalStatusBar>` chrome.
  */
 export function GhosttyTerminal(props: GhosttyTerminalProps) {
   let attachedRef: NativeGhosttyTerminalRef | null = null;
@@ -47,6 +50,23 @@ export function GhosttyTerminal(props: GhosttyTerminalProps) {
       return props.controller.lineHeight();
     }
     return undefined;
+  };
+
+  const activeLigatures = () =>
+    props.ligatures ?? props.controller?.ligatures() ?? true;
+
+  const activeCustomTheme = () => {
+    if (props.customTheme !== undefined) {
+      return serializeCustomTheme(props.customTheme);
+    }
+    return props.controller?.customTheme() ?? null;
+  };
+
+  const activePostProcessShader = () => {
+    if (props.postProcessShader !== undefined) {
+      return props.postProcessShader;
+    }
+    return props.controller?.postProcessShader() ?? null;
   };
 
   const palette = () => resolveTerminalTheme(activeTheme(), colorScheme());
@@ -80,7 +100,6 @@ export function GhosttyTerminal(props: GhosttyTerminalProps) {
       onMouseMove={props.onMouseMove}
       onMouseLeave={props.onMouseLeave}
       onMouseUp={props.onMouseUp}
-      onContextMenu={props.onContextMenu}
       style={[
         {
           position: "relative",
@@ -101,6 +120,11 @@ export function GhosttyTerminal(props: GhosttyTerminalProps) {
           lineHeight={activeLineHeight()}
           theme={activeTheme()}
           renderer={activeRenderer()}
+          ligatures={activeLigatures()}
+          customTheme={activeCustomTheme()}
+          autoDetectLinks={props.autoDetectLinks}
+          clipboardRead={props.clipboardRead}
+          postProcessShader={activePostProcessShader()}
           cursorStyle={props.cursorStyle}
           cursorBlink={props.cursorBlink}
           macosOptionAsAlt={props.macosOptionAsAlt}
@@ -130,6 +154,9 @@ export function GhosttyTerminal(props: GhosttyTerminalProps) {
           onClipboardWrite={(e) => {
             props.onClipboardWrite?.(e);
           }}
+          onClipboardRead={(e) => {
+            props.onClipboardRead?.(e);
+          }}
           onNotification={(e) => {
             props.controller?._onNotification(e.title, e.body);
             props.onNotification?.(e);
@@ -144,6 +171,12 @@ export function GhosttyTerminal(props: GhosttyTerminalProps) {
           }}
           onHyperlinkClick={(e) => {
             props.onHyperlinkClick?.(e);
+          }}
+          onContextMenu={(e) => {
+            if (props.showContextMenu && props.controller) {
+              props.controller._onContextMenu(e);
+            }
+            props.onContextMenu?.(e);
           }}
         />
 
@@ -166,6 +199,43 @@ export function GhosttyTerminal(props: GhosttyTerminalProps) {
               controller={props.controller!}
               theme={activeTheme()}
             />
+          </View>
+        </If>
+
+        <If
+          when={Boolean(
+            props.controller &&
+              props.showContextMenu &&
+              props.controller.contextMenu() !== null,
+          )}
+        >
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 30,
+            }}
+            onPress={() => props.controller?.closeContextMenu()}
+          >
+            <View
+              style={{
+                position: "absolute",
+                top: Math.max(8, Math.min(260, props.controller?.contextMenu()?.y ?? 16)),
+                left: Math.max(8, Math.min(480, props.controller?.contextMenu()?.x ?? 16)),
+              }}
+            >
+              <TerminalContextMenu
+                controller={props.controller!}
+                selection={props.controller?.contextMenu()?.selection}
+                theme={activeTheme()}
+                onCopy={props.onCopy}
+                onPaste={props.onPasteRequest}
+                onClose={() => props.controller?.closeContextMenu()}
+              />
+            </View>
           </View>
         </If>
       </View>

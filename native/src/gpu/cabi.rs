@@ -161,12 +161,12 @@ struct OhosWgpuHandle {
 /// obtained from `OH_NativeXComponent_Callback::OnSurfaceCreated`.
 ///
 /// Returns an opaque handle to pass to [`nsh_ghostty_wgpu_ohos_resize`],
-/// [`nsh_ghostty_wgpu_ohos_render_session`], [`nsh_ghostty_wgpu_ohos_surface_info`], and
-/// [`nsh_ghostty_wgpu_ohos_destroy`], or null on failure (details recorded in
-/// [`nsh_ghostty_wgpu_ohos_last_error`] and stderr).
+/// [`nsh_ghostty_wgpu_ohos_set_post_process`], [`nsh_ghostty_wgpu_ohos_render_session`],
+/// [`nsh_ghostty_wgpu_ohos_surface_info`], and [`nsh_ghostty_wgpu_ohos_destroy`], or null on
+/// failure (details recorded in [`nsh_ghostty_wgpu_ohos_last_error`] and stderr).
 ///
-/// Note: on OpenGL ES / EGL backends, create/resize/render/destroy MUST be invoked on the same
-/// thread (either the UI thread or a dedicated compositor worker thread).
+/// Note: on OpenGL ES / EGL backends, create/resize/set_post_process/render/destroy MUST be
+/// invoked on the same thread (either the UI thread or a dedicated compositor worker thread).
 ///
 /// # Safety
 /// `native_window` must be a valid non-null `OHNativeWindow*` retained until
@@ -260,6 +260,62 @@ pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_resize(
     state.scale = scale.clamp(0.5, 4.0);
     state.renderer.resize_surface(width_px, height_px);
     state.last_revision = 0;
+}
+
+/// Configure or clear the optional WGSL post-processing shader on a HarmonyOS `XComponent` surface.
+///
+/// - Pass `wgsl_ptr = NULL` or `wgsl_len = 0` (or `"none"`) to disable post-processing (0 overhead).
+/// - Pass `"crt"` for the built-in CRT scanlines/vignette preset, or a custom WGSL snippet defining
+///   `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>`.
+/// - Returns `0` on success or `-1` on error (details stored in [`nsh_ghostty_wgpu_ohos_last_error`]).
+///
+/// # Safety
+/// `handle` must be null or a live pointer returned by [`nsh_ghostty_wgpu_ohos_create`].
+/// When `wgsl_ptr` is non-null and `wgsl_len > 0`, `wgsl_ptr` must be valid for reads of `wgsl_len` bytes.
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_set_post_process(
+    handle: *mut c_void,
+    wgsl_ptr: *const u8,
+    wgsl_len: usize,
+) -> i32 {
+    clear_last_gpu_error();
+    if handle.is_null() {
+        set_last_gpu_error("nsh_ghostty_wgpu_ohos_set_post_process: handle is null");
+        return -1;
+    }
+    let state = unsafe { &mut *(handle as *mut OhosWgpuHandle) };
+    let wgsl_opt = if wgsl_ptr.is_null() || wgsl_len == 0 {
+        None
+    } else {
+        if wgsl_len > 256 * 1024 {
+            set_last_gpu_error("nsh_ghostty_wgpu_ohos_set_post_process: WGSL shader too large");
+            return -1;
+        }
+        let bytes = unsafe { slice::from_raw_parts(wgsl_ptr, wgsl_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                set_last_gpu_error(format!(
+                    "nsh_ghostty_wgpu_ohos_set_post_process: invalid UTF-8: {err}"
+                ));
+                return -1;
+            }
+        }
+    };
+
+    match state.renderer.set_post_process_wgsl(wgsl_opt) {
+        Ok(()) => {
+            state.last_revision = 0;
+            0
+        }
+        Err(err) => {
+            set_last_gpu_error(format!(
+                "nsh_ghostty_wgpu_ohos_set_post_process failed: {err}"
+            ));
+            -1
+        }
+    }
 }
 
 /// Render the latest published [`GpuScene`](super::scene::GpuScene) for `session_id` onto the
@@ -386,6 +442,7 @@ mod tests {
                 flags: 1,
                 text: "HarmonyOS GPU!".to_string(),
             }],
+            ..Default::default()
         };
 
         let rev = publish_scene(sid, Arc::new(scene.clone()));
@@ -428,6 +485,12 @@ mod tests {
 
         assert_eq!(
             unsafe { nsh_ghostty_wgpu_ohos_render_session(std::ptr::null_mut(), 1) },
+            -1
+        );
+        assert_eq!(
+            unsafe {
+                nsh_ghostty_wgpu_ohos_set_post_process(std::ptr::null_mut(), b"crt".as_ptr(), 3)
+            },
             -1
         );
         assert_eq!(

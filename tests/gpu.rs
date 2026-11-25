@@ -1,24 +1,29 @@
 //! GPU pipeline verification tests:
 //! - Platform-agnostic (ALWAYS runs, including `--no-default-features`):
-//!   `GpuScene` compilation, `GHFR` binary packet encode/decode & fuzz safety,
-//!   `SurfaceRegistry` + HarmonyOS/native C-ABI roundtrip, `TerminalRendererMode`,
-//!   and ultra-long/massive scrollback O(viewport) scene bounds.
+//!   `GpuScene` compilation, `GHFR` v2 binary packet encode/decode (incl. ligatures,
+//!   Kitty Graphics images, and post-process shaders) + v1 backwards compatibility +
+//!   fuzz safety, `SurfaceRegistry` + HarmonyOS/native C-ABI roundtrip,
+//!   `TerminalRendererMode`, and ultra-long/massive scrollback O(viewport) bounds.
 //! - Hardware `wgpu` Metal/Vulkan/DX12 (`#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]`):
 //!   Real GPU offscreen RGBA rendering verifying non-empty pixels for backgrounds,
-//!   ASCII & wide CJK glyphs, cursor, and analytic curly underlines in <= 2 draw calls!
+//!   ASCII & wide CJK glyphs, cursor, analytic curly underlines, **Color Emoji RGBA atlas**,
+//!   **OpenType Ligatures (`TextShaper`)**, **Kitty Graphics 3 Z-layers**, and
+//!   **Custom WGSL Post-Process Shaders (`POST_PROCESS_CRT_WGSL` + custom invert)**!
 
 use std::sync::Arc;
 
 use nsh_core::element::PropEnum;
 use nsh_ghostty::gpu::{
-    GLYPH_FLAG_BOLD, GLYPH_FLAG_FAINT, GLYPH_FLAG_ITALIC, GLYPH_FLAG_WIDE, GpuMetrics, GpuOverlay,
-    NATIVE_SURFACE_COMPONENT, PACKET_HEADER_LEN, PACKET_MAGIC, PACKET_VERSION,
-    QUAD_KIND_CURLY_UNDERLINE, QUAD_KIND_DASHED_UNDERLINE, QUAD_KIND_DOTTED_UNDERLINE,
-    QUAD_KIND_DOUBLE_UNDERLINE, QUAD_KIND_HOLLOW_BORDER, QUAD_KIND_ROUNDED_PILL,
-    QUAD_KIND_SINGLE_UNDERLINE, QUAD_KIND_SOLID_RECT, SurfaceRegistry, TerminalRendererMode,
-    build_gpu_scene, cabi, decode_packet, encode_packet,
+    GLYPH_FLAG_BOLD, GLYPH_FLAG_FAINT, GLYPH_FLAG_ITALIC, GLYPH_FLAG_WIDE, GpuGlyphRun,
+    GpuImageLayer, GpuImagePlacement, GpuImageTexture, GpuMetrics, GpuOverlay, GpuScene,
+    NATIVE_SURFACE_COMPONENT, PACKET_FLAG_HAS_IMAGES, PACKET_FLAG_HAS_POST_PROCESS,
+    PACKET_FLAG_LIGATURES, PACKET_HEADER_LEN, PACKET_MAGIC, PACKET_VERSION, PACKET_VERSION_V1,
+    POST_PROCESS_CRT_WGSL, QUAD_KIND_CURLY_UNDERLINE, QUAD_KIND_DASHED_UNDERLINE,
+    QUAD_KIND_DOTTED_UNDERLINE, QUAD_KIND_DOUBLE_UNDERLINE, QUAD_KIND_HOLLOW_BORDER,
+    QUAD_KIND_ROUNDED_PILL, QUAD_KIND_SINGLE_UNDERLINE, QUAD_KIND_SOLID_RECT, QuadInstance,
+    SurfaceRegistry, TerminalRendererMode, build_gpu_scene, cabi, decode_packet, encode_packet,
 };
-use nsh_ghostty::{GhosttyEngine, TerminalTheme, TerminalThemeName};
+use nsh_ghostty::{GhosttyEngine, ImageLayerKind, TerminalTheme, TerminalThemeName};
 
 fn metrics_for(cols: u16, rows: u16) -> GpuMetrics {
     GpuMetrics {
@@ -57,7 +62,7 @@ fn gpu_scene_compiles_all_decorations_overlays_and_respects_viewport_bound() {
             focused: false, // triggers hollow border cursor when in viewport
             composition: Some("预编辑"),
             cursor_blink_on: true,
-            theme: &theme,
+            ..GpuOverlay::new(&theme)
         },
     );
 
@@ -82,7 +87,7 @@ fn gpu_scene_compiles_all_decorations_overlays_and_respects_viewport_bound() {
             focused: false,
             composition: None,
             cursor_blink_on: true,
-            theme: &theme,
+            ..GpuOverlay::new(&theme)
         },
     );
 
@@ -123,16 +128,7 @@ fn gpu_scene_compiles_all_decorations_overlays_and_respects_viewport_bound() {
     let long_line = format!("{}\r\n", "Z".repeat(12_000));
     stress.feed(long_line.as_bytes());
     let sf = stress.frame();
-    let s_scene = build_gpu_scene(
-        &sf,
-        &metrics_for(80, 20),
-        &GpuOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        },
-    );
+    let s_scene = build_gpu_scene(&sf, &metrics_for(80, 20), &GpuOverlay::new(&theme));
     assert!(
         s_scene.glyph_runs.len() <= 24,
         "GpuScene glyph runs must be O(viewport_rows), got {}",
@@ -141,35 +137,111 @@ fn gpu_scene_compiles_all_decorations_overlays_and_respects_viewport_bound() {
 }
 
 #[test]
-fn ghfr_binary_packet_roundtrip_and_malformed_fuzz_safety() {
+fn ghfr_v2_images_ligatures_post_process_and_v1_backwards_compat() {
     let theme = TerminalTheme::from_name(TerminalThemeName::CatppuccinMocha, true);
     let mut eng = GhosttyEngine::new(40, 8, 500, theme.clone());
-    eng.feed("\x1b[4:3;58:2::255:80:80mHello 中文 🚀\x1b[0m\r\nSecond row".as_bytes());
+    eng.feed("\x1b[4:3;58:2::255:80:80mHello -> 中文 🚀\x1b[0m\r\nSecond row".as_bytes());
+    let tex_rgba = [255u8, 64, 32, 255].repeat(4);
+    eng.inject_inline_image_rgba_layered(
+        2,
+        2,
+        4,
+        2,
+        2,
+        2,
+        tex_rgba.clone(),
+        ImageLayerKind::BelowText,
+        -1,
+    );
+    eng.inject_inline_image_rgba_layered(8, 2, 4, 2, 2, 2, tex_rgba, ImageLayerKind::AboveText, 3);
+
     let frame = eng.frame();
-    let scene = build_gpu_scene(
-        &frame,
-        &metrics_for(40, 8),
-        &GpuOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        },
+    let mut overlay = GpuOverlay::new(&theme);
+    overlay.ligatures = true;
+    overlay.post_process_wgsl = Some(POST_PROCESS_CRT_WGSL);
+    let scene = build_gpu_scene(&frame, &metrics_for(40, 8), &overlay);
+    assert!(scene.ligatures);
+    assert_eq!(scene.images.len(), 2);
+    assert_eq!(scene.image_textures.len(), 2);
+    assert_eq!(
+        scene.post_process_wgsl.as_deref(),
+        Some(POST_PROCESS_CRT_WGSL.trim())
     );
 
     let packet = encode_packet(&scene);
     assert!(packet.len() >= PACKET_HEADER_LEN);
     assert_eq!(&packet[0..4], &PACKET_MAGIC);
     assert_eq!(u16::from_le_bytes([packet[4], packet[5]]), PACKET_VERSION);
+    let flags = u16::from_le_bytes([packet[6], packet[7]]);
+    assert_ne!(flags & PACKET_FLAG_LIGATURES, 0);
+    assert_ne!(flags & PACKET_FLAG_HAS_IMAGES, 0);
+    assert_ne!(flags & PACKET_FLAG_HAS_POST_PROCESS, 0);
 
-    let decoded = decode_packet(&packet).expect("valid GHFR packet decodes cleanly");
-    assert_eq!(decoded, scene);
+    let decoded = decode_packet(&packet).expect("valid GHFR v2 packet decodes cleanly");
+    assert_eq!(decoded.revision, scene.revision);
+    assert!(decoded.ligatures);
+    assert_eq!(decoded.quads, scene.quads);
+    assert_eq!(decoded.glyph_runs, scene.glyph_runs);
+    assert_eq!(decoded.image_textures, scene.image_textures);
+    assert_eq!(decoded.images.len(), scene.images.len());
+    for (a, b) in decoded.images.iter().zip(scene.images.iter()) {
+        assert_eq!(a.image_id, b.image_id);
+        assert_eq!(a.image_generation, b.image_generation);
+        assert_eq!(a.layer, b.layer);
+        assert_eq!(a.z_index, b.z_index);
+        assert_eq!(a.rect, b.rect);
+        assert_eq!(a.uv_rect, b.uv_rect);
+    }
+    assert_eq!(decoded.post_process_wgsl, scene.post_process_wgsl);
 
-    // Truncation at every prefix length must return Err and never panic
+    // Explicitly verify GHFR v1 backwards compatibility (hand-crafted v1 wire packet)
+    let v1_quad = QuadInstance {
+        rect: [8.0, 8.0, 64.0, 18.0],
+        color: [0.1, 0.5, 0.9, 1.0],
+        kind: QUAD_KIND_SOLID_RECT,
+        params: [0.0; 3],
+    };
+    let v1_text = "v1-compat";
+    let mut v1 = Vec::new();
+    v1.extend_from_slice(&PACKET_MAGIC);
+    v1.extend_from_slice(&PACKET_VERSION_V1.to_le_bytes());
+    v1.extend_from_slice(&0u16.to_le_bytes());
+    v1.extend_from_slice(&99u64.to_le_bytes()); // revision
+    v1.extend_from_slice(&80u16.to_le_bytes()); // cols
+    v1.extend_from_slice(&24u16.to_le_bytes()); // rows
+    for f in [656.0f32, 448.0, 8.0, 18.0, 8.0, 0.1, 0.1, 0.1, 1.0] {
+        v1.extend_from_slice(&f.to_le_bytes());
+    }
+    v1.extend_from_slice(&1u32.to_le_bytes()); // quad_count
+    v1.extend_from_slice(&1u32.to_le_bytes()); // glyph_run_count
+    assert_eq!(v1.len(), PACKET_HEADER_LEN);
+    v1.extend_from_slice(&v1_quad.to_le_bytes());
+    // Glyph run
+    v1.extend_from_slice(&0u16.to_le_bytes()); // col
+    v1.extend_from_slice(&0u16.to_le_bytes()); // row
+    v1.extend_from_slice(&8.0f32.to_le_bytes()); // x
+    v1.extend_from_slice(&8.0f32.to_le_bytes()); // y
+    for c in [1.0f32, 1.0, 1.0, 1.0] {
+        v1.extend_from_slice(&c.to_le_bytes());
+    }
+    v1.extend_from_slice(&0u32.to_le_bytes()); // flags
+    v1.extend_from_slice(&(v1_text.len() as u32).to_le_bytes());
+    v1.extend_from_slice(v1_text.as_bytes());
+
+    let decoded_v1 = decode_packet(&v1).expect("GHFR v1 packet must still decode cleanly");
+    assert_eq!(decoded_v1.revision, 99);
+    assert_eq!(decoded_v1.quads, vec![v1_quad]);
+    assert_eq!(decoded_v1.glyph_runs.len(), 1);
+    assert_eq!(decoded_v1.glyph_runs[0].text, v1_text);
+    assert!(decoded_v1.ligatures);
+    assert!(decoded_v1.images.is_empty());
+    assert!(decoded_v1.post_process_wgsl.is_none());
+
+    // Truncation at every prefix length of v2 packet must return Err and never panic
     for cut in 0..packet.len() {
         assert!(
             decode_packet(&packet[..cut]).is_err(),
-            "truncated packet of length {cut} must fail cleanly"
+            "truncated v2 packet of length {cut} must fail cleanly"
         );
     }
 
@@ -203,24 +275,64 @@ fn ghfr_binary_packet_roundtrip_and_malformed_fuzz_safety() {
         }
         let _ = decode_packet(&mutated);
     }
+
+    // Direct GpuScene construction with GpuImageTexture / GpuImagePlacement sanity check
+    let manual = GpuScene {
+        revision: 7,
+        cols: 10,
+        rows: 4,
+        width: 96.0,
+        height: 88.0,
+        cell_width: 8.0,
+        line_height: 18.0,
+        padding: 8.0,
+        clear_color: [0.0, 0.0, 0.0, 1.0],
+        ligatures: true,
+        quads: vec![v1_quad],
+        glyph_runs: vec![GpuGlyphRun {
+            col: 0,
+            row: 0,
+            x: 8.0,
+            y: 8.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            flags: 0,
+            text: "->".to_owned(),
+        }],
+        images: vec![GpuImagePlacement {
+            image_id: 1,
+            image_generation: 1,
+            layer: GpuImageLayer::AboveText,
+            z_index: 2,
+            rect: [8.0, 8.0, 16.0, 16.0],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+        }],
+        image_textures: vec![GpuImageTexture {
+            id: 1,
+            generation: 1,
+            width: 1,
+            height: 1,
+            rgba: Arc::from([255u8, 0, 255, 255]),
+        }],
+        post_process_wgsl: None,
+    };
+    let round = decode_packet(&encode_packet(&manual)).expect("manual v2 roundtrip");
+    assert_eq!(round, manual);
 }
 
 #[test]
 fn surface_registry_cabi_harmonyos_embedder_path_and_renderer_modes() {
-    // Renderer mode enum names match TSX contract
     assert_eq!(TerminalRendererMode::Auto.js_name(), "auto");
     assert_eq!(TerminalRendererMode::Gpu.js_name(), "gpu");
     assert_eq!(TerminalRendererMode::Canvas.js_name(), "canvas");
     assert_eq!(NATIVE_SURFACE_COMPONENT, "nsh-ghostty.surface");
 
-    // Isolated SurfaceRegistry test
     let reg = SurfaceRegistry::new();
     assert!(!reg.has_native_surface());
-    reg.register_backend("harmony-xcomponent-gles3");
+    reg.register_backend("harmony-xcomponent-wgpu");
     assert!(reg.has_native_surface());
     assert_eq!(
         reg.active_backend().as_deref(),
-        Some("harmony-xcomponent-gles3")
+        Some("harmony-xcomponent-wgpu")
     );
 
     let theme = TerminalTheme::default();
@@ -229,12 +341,7 @@ fn surface_registry_cabi_harmonyos_embedder_path_and_renderer_modes() {
     let scene = Arc::new(build_gpu_scene(
         &eng.frame(),
         &metrics_for(32, 6),
-        &GpuOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        },
+        &GpuOverlay::new(&theme),
     ));
 
     let sid = reg.allocate_session();
@@ -267,7 +374,6 @@ fn surface_registry_cabi_harmonyos_embedder_path_and_renderer_modes() {
 
     unsafe {
         cabi::nsh_ghostty_surface_packet_free(ptr, len);
-        // Null pointers must be safely rejected / no-op
         cabi::nsh_ghostty_surface_packet_free(std::ptr::null_mut(), 0);
         assert!(!cabi::nsh_ghostty_surface_packet_encode(
             global_sid,
@@ -285,8 +391,37 @@ fn surface_registry_cabi_harmonyos_embedder_path_and_renderer_modes() {
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[test]
+fn swash_opentype_ligatures_shaper_and_bounded_cache() {
+    use nsh_ghostty::gpu::{GlyphAtlas, TextShaper};
+
+    let atlas = GlyphAtlas::new(1024, 1024);
+    let mut shaper = TextShaper::new();
+
+    let lig_text = "a -> b => c != d === e <= f >= g :: h |> 中文 🚀";
+    let run1 = shaper.shape_run(&atlas, lig_text, false, false, 13.0, 8.0, true);
+    assert!(!run1.glyphs.is_empty());
+    assert_eq!(shaper.cache_misses(), 1);
+    assert_eq!(shaper.cache_hits(), 0);
+
+    // Repeat call hits bounded LRU cache with Arc pointer identity (zero re-shaping on 120Hz!)
+    let run2 = shaper.shape_run(&atlas, lig_text, false, false, 13.0, 8.0, true);
+    assert!(Arc::ptr_eq(&run1, &run2));
+    assert_eq!(shaper.cache_hits(), 1);
+
+    // Disabling ligatures produces a distinct cache key
+    let run_off = shaper.shape_run(&atlas, lig_text, false, false, 13.0, 8.0, false);
+    assert!(!run_off.glyphs.is_empty());
+    assert_eq!(shaper.cache_misses(), 2);
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+static METAL_GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[test]
 fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_curly_underline() {
     use nsh_ghostty::gpu::{WgpuTerminalRenderer, probe_gpu_backend};
+    let _gpu_guard = METAL_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let probed = probe_gpu_backend();
     assert!(
@@ -308,16 +443,7 @@ fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_cu
 
     let frame = eng.frame();
     let metrics = metrics_for(32, 6);
-    let scene = build_gpu_scene(
-        &frame,
-        &metrics,
-        &GpuOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        },
-    );
+    let scene = build_gpu_scene(&frame, &metrics, &GpuOverlay::new(&theme));
 
     let out = renderer
         .render_to_rgba(&scene, 2.0)
@@ -325,7 +451,7 @@ fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_cu
 
     assert!(
         out.draw_calls <= 2,
-        "must render in <= 2 draw calls, got {}",
+        "text+quad scene must render in <= 2 draw calls, got {}",
         out.draw_calls
     );
     assert!(out.quad_count > 0);
@@ -347,14 +473,12 @@ fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_cu
     };
 
     // Scale = 2.0 -> padding = 16px, cell_w = 16px, line_h = 36px
-    // 1. Corner (2, 2) inside padding must match theme clear background
     let corner = pixel_at(2, 2);
     assert!(
         !differs_from_bg(corner),
         "padding corner {corner:?} should match theme background {bg:?}"
     );
 
-    // 2. Row 0 green background + white ASCII glyphs: must have strong green AND bright pixels
     let mut green_pixels = 0usize;
     let mut bright_text_pixels = 0usize;
     for y in 16..52 {
@@ -377,7 +501,6 @@ fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_cu
         "expected visible white ASCII glyph pixels, got {bright_text_pixels}"
     );
 
-    // 3. Row 1 red curly underline near bottom of row 1 (y in 52..88)
     let mut red_curly_pixels = 0usize;
     for y in 70..88 {
         for x in 16..(16 + 9 * 16) {
@@ -392,7 +515,6 @@ fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_cu
         "expected red analytic curly underline pixels, got {red_curly_pixels}"
     );
 
-    // 4. Row 2 wide CJK glyphs (cols 0..10 -> x in 16..176, y in 88..124)
     let mut cjk_pixels = 0usize;
     for y in 88..124 {
         for x in 16..176 {
@@ -406,7 +528,6 @@ fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_cu
         "expected visible wide CJK glyph pixels, got {cjk_pixels}"
     );
 
-    // 5. Cursor block at Row 2, Col 11 (x in 16+11*16 .. 16+12*16, y in 88..124)
     let mut cursor_pixels = 0usize;
     let cx0 = 16 + frame.cursor.col as u32 * 16;
     let cy0 = 16 + frame.cursor.row as u32 * 36;
@@ -420,5 +541,212 @@ fn wgpu_metal_headless_renders_real_colored_pixels_for_bg_text_cjk_cursor_and_cu
     assert!(
         cursor_pixels > 50,
         "expected visible cursor pixels, got {cursor_pixels}"
+    );
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[test]
+fn wgpu_metal_color_emoji_kitty_graphics_3_layers_ligatures_and_post_process_shader() {
+    use nsh_ghostty::gpu::WgpuTerminalRenderer;
+    let _gpu_guard = METAL_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mut renderer =
+        WgpuTerminalRenderer::new_headless().expect("headless wgpu renderer initializes");
+
+    let theme = TerminalTheme::from_name(TerminalThemeName::GhosttyDark, true);
+    let mut eng = GhosttyEngine::new(36, 7, 100, theme.clone());
+
+    // Row 0: Color Emoji rendered with plain white fg — colorful pixels prove Rgba8Unorm Color Atlas!
+    eng.feed("\x1b[38;2;240;240;240m🎨🚀🔥\x1b[0m\r\n".as_bytes());
+    // Row 1: Programming ligatures
+    eng.feed(b"\x1b[38;2;255;255;255m-> => != === <= >=\x1b[0m\r\n");
+    // Row 2: Green cell background covering a BelowBackground magenta image
+    eng.feed(b"\x1b[48;2;20;180;60m        \x1b[0m\r\n");
+    // Row 3: White text drawn ABOVE a BelowText blue image
+    eng.feed(b"\x1b[38;2;255;255;255mOVER_IMG\x1b[0m\r\n");
+    // Row 4: White text COVERED by an AboveText yellow image
+    eng.feed(b"\x1b[38;2;255;255;255mCOVERED!\x1b[0m\r\n");
+
+    let magenta_img = [240u8, 20, 220, 255].repeat(16); // 4x4 magenta
+    let blue_img = [20u8, 60, 240, 255].repeat(16); // 4x4 blue
+    let yellow_img = [245u8, 220, 20, 255].repeat(16); // 4x4 yellow
+
+    eng.inject_inline_image_rgba_layered(
+        0,
+        2,
+        8,
+        1,
+        4,
+        4,
+        magenta_img,
+        ImageLayerKind::BelowBackground,
+        -10,
+    );
+    eng.inject_inline_image_rgba_layered(0, 3, 8, 1, 4, 4, blue_img, ImageLayerKind::BelowText, -1);
+    eng.inject_inline_image_rgba_layered(
+        0,
+        4,
+        8,
+        1,
+        4,
+        4,
+        yellow_img,
+        ImageLayerKind::AboveText,
+        5,
+    );
+
+    let frame = eng.frame();
+    let metrics = metrics_for(36, 7);
+    let mut overlay = GpuOverlay::new(&theme);
+    overlay.ligatures = true;
+    let scene = build_gpu_scene(&frame, &metrics, &overlay);
+
+    let baseline = renderer
+        .render_to_rgba(&scene, 2.0)
+        .expect("Metal render with color emoji + ligatures + 3-layer Kitty Graphics");
+
+    let px_at = |buf: &nsh_ghostty::gpu::RenderedGpuFrame, x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * buf.width + x) * 4) as usize;
+        [
+            buf.rgba[idx],
+            buf.rgba[idx + 1],
+            buf.rgba[idx + 2],
+            buf.rgba[idx + 3],
+        ]
+    };
+
+    // Scale=2.0 -> pad=16, cell_w=16, line_h=36
+    // 1. Row 0 Color Emoji: expect chromatic (non-grayscale) pixels despite grayscale theme fg!
+    let mut colorful_emoji_px = 0usize;
+    for y in 16..52 {
+        for x in 16..(16 + 8 * 16) {
+            let p = px_at(&baseline, x, y);
+            let max_c = p[0].max(p[1]).max(p[2]);
+            let min_c = p[0].min(p[1]).min(p[2]);
+            if max_c.saturating_sub(min_c) > 40 {
+                colorful_emoji_px += 1;
+            }
+        }
+    }
+    assert!(
+        colorful_emoji_px > 20,
+        "expected chromatic Color Emoji RGBA pixels on row 0, got {colorful_emoji_px}"
+    );
+
+    // 2. Row 1 OpenType Ligatures: bright white shaped glyph pixels
+    let mut lig_px = 0usize;
+    for y in 52..88 {
+        for x in 16..(16 + 18 * 16) {
+            let p = px_at(&baseline, x, y);
+            if p[0] > 180 && p[1] > 180 && p[2] > 180 {
+                lig_px += 1;
+            }
+        }
+    }
+    assert!(
+        lig_px > 30,
+        "expected visible ligature pixels on row 1, got {lig_px}"
+    );
+
+    // 3a. Row 2 BelowBackground: green cell bg must sit IN FRONT of magenta image!
+    let mut row2_green = 0usize;
+    let mut row2_magenta = 0usize;
+    for y in 88..124 {
+        for x in 16..(16 + 8 * 16) {
+            let p = px_at(&baseline, x, y);
+            if p[1] > 140 && p[1] > p[0].saturating_add(50) {
+                row2_green += 1;
+            }
+            if p[0] > 180 && p[2] > 160 && p[1] < 80 {
+                row2_magenta += 1;
+            }
+        }
+    }
+    assert!(
+        row2_green > 500 && row2_magenta == 0,
+        "BelowBackground image must stay behind opaque cell bg (green={row2_green}, magenta={row2_magenta})"
+    );
+
+    // 3b. Row 3 BelowText: BOTH blue image AND bright white text must be visible!
+    let mut row3_blue = 0usize;
+    let mut row3_white = 0usize;
+    for y in 124..160 {
+        for x in 16..(16 + 8 * 16) {
+            let p = px_at(&baseline, x, y);
+            if p[2] > 180 && p[2] > p[0].saturating_add(80) && p[2] > p[1].saturating_add(80) {
+                row3_blue += 1;
+            }
+            if p[0] > 180 && p[1] > 180 && p[2] > 180 {
+                row3_white += 1;
+            }
+        }
+    }
+    assert!(
+        row3_blue > 500 && row3_white > 20,
+        "BelowText image must show behind crisp text (blue={row3_blue}, white={row3_white})"
+    );
+
+    // 3c. Row 4 AboveText: yellow image must cover white text completely!
+    let mut row4_yellow = 0usize;
+    let mut row4_white = 0usize;
+    for y in 160..196 {
+        for x in 16..(16 + 8 * 16) {
+            let p = px_at(&baseline, x, y);
+            if p[0] > 180 && p[1] > 160 && p[2] < 80 {
+                row4_yellow += 1;
+            }
+            if p[0] > 200 && p[1] > 200 && p[2] > 200 {
+                row4_white += 1;
+            }
+        }
+    }
+    assert!(
+        row4_yellow > 500 && row4_white == 0,
+        "AboveText image must cover text cleanly (yellow={row4_yellow}, white={row4_white})"
+    );
+
+    // 4. Custom WGSL Post-Process Shaders
+    // Invalid WGSL must return Err cleanly and leave renderer intact
+    assert!(renderer.set_post_process_wgsl(Some("fn broken(")).is_err());
+    assert!(!renderer.has_post_process());
+
+    // Built-in CRT preset visibly transforms output
+    renderer
+        .set_post_process_wgsl(Some(POST_PROCESS_CRT_WGSL))
+        .expect("POST_PROCESS_CRT_WGSL compiles cleanly");
+    assert!(renderer.has_post_process());
+    let crt = renderer
+        .render_to_rgba(&scene, 2.0)
+        .expect("CRT post-process render succeeds");
+    assert_ne!(
+        crt.rgba, baseline.rgba,
+        "CRT post-process shader must visibly transform framebuffer pixels"
+    );
+
+    // Custom inversion WGSL flips dark background corner (2, 2) to bright
+    let invert_wgsl = "fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32> { return vec4<f32>(1.0 - color.rgb, color.a); }";
+    renderer
+        .set_post_process_wgsl(Some(invert_wgsl))
+        .expect("custom invert WGSL compiles cleanly");
+    let inverted = renderer
+        .render_to_rgba(&scene, 2.0)
+        .expect("custom invert post-process render succeeds");
+    let inv_corner = px_at(&inverted, 2, 2);
+    assert!(
+        inv_corner[0] > 180 && inv_corner[1] > 180 && inv_corner[2] > 180,
+        "custom invert shader must invert dark bg corner to bright, got {inv_corner:?}"
+    );
+
+    // Clearing post-process shader restores baseline pixels identically
+    renderer
+        .set_post_process_wgsl(None)
+        .expect("clearing post-process shader succeeds");
+    assert!(!renderer.has_post_process());
+    let restored = renderer
+        .render_to_rgba(&scene, 2.0)
+        .expect("post-clear render succeeds");
+    assert_eq!(
+        restored.rgba, baseline.rgba,
+        "clearing post-process shader must restore exact baseline output"
     );
 }

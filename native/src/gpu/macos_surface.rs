@@ -18,11 +18,6 @@
 //! ```
 
 use std::ffi::c_void;
-use std::ptr::NonNull;
-
-use raw_window_handle::{
-    AppKitDisplayHandle, AppKitWindowHandle, RawDisplayHandle, RawWindowHandle,
-};
 
 use super::registry::{acquire_scene, register_surface_backend, session_revision};
 use super::scene::GpuScene;
@@ -57,18 +52,8 @@ impl MacOsMetalSurface {
         height_px: u32,
         scale: f32,
     ) -> Result<Self, String> {
-        let view_ptr = NonNull::new(ns_view)
-            .ok_or_else(|| "attach_ns_view received null NSView pointer".to_string())?;
-        let window_handle = RawWindowHandle::AppKit(AppKitWindowHandle::new(view_ptr));
-        let display_handle = RawDisplayHandle::AppKit(AppKitDisplayHandle::new());
-
         let renderer = unsafe {
-            WgpuTerminalRenderer::from_raw_window_handle(
-                window_handle,
-                display_handle,
-                width_px.max(1),
-                height_px.max(1),
-            )?
+            WgpuTerminalRenderer::from_macos_ns_view(ns_view, width_px.max(1), height_px.max(1))?
         };
 
         Ok(Self {
@@ -84,6 +69,19 @@ impl MacOsMetalSurface {
         self.renderer
             .resize_surface(width_px.max(1), height_px.max(1));
         self.last_revision = 0; // force redraw on next tick after resize
+    }
+
+    /// Install or clear a custom WGSL post-process shader (accepts `"crt"`, `"none"`, or a WGSL
+    /// `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>` snippet).
+    pub fn set_post_process_wgsl(&mut self, wgsl: Option<&str>) -> Result<(), String> {
+        self.renderer.set_post_process_wgsl(wgsl)?;
+        self.last_revision = 0;
+        Ok(())
+    }
+
+    /// Returns `true` when a custom WGSL post-process shader pass is currently active.
+    pub fn has_post_process(&self) -> bool {
+        self.renderer.has_post_process()
     }
 
     /// Render the latest [`GpuScene`] published for `session_id` if its revision has advanced.

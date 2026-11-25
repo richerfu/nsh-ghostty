@@ -2,15 +2,20 @@
 //! [`TerminalFrame`].
 //!
 //! Always compiled across every target (including `wasm32` and `--no-default-features`), so the
-//! exact same instanced quads and glyph runs feed:
+//! exact same instanced quads, glyph runs, Kitty Graphics inline images, and post-process shader
+//! metadata feed:
 //! - native `wgpu` Metal / Vulkan / Direct3D 12 / OpenGL ES (`wgpu_renderer.rs`)
 //! - HarmonyOS `XComponent` OpenGL ES 3.0 / Vulkan (`cabi.rs` + `registry.rs`)
 //! - Browser & Mini-Program WebGL 2 / Canvas 2D (`src/gpu/packet.ts`, `webgl2.ts`, `miniprogram.ts`)
 
+use std::sync::Arc;
+
 use nsh_core::prelude::PropEnum;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::engine::{GhosttyCursorStyle, TerminalFrame, UnderlineKind};
+use crate::engine::{
+    GhosttyCursorStyle, ImageLayerKind, SemanticPromptKind, TerminalFrame, UnderlineKind,
+};
 use crate::theme::{Rgb, TerminalTheme};
 
 /// Terminal rendering backend selection mode exposed to both Rust and TSX props.
@@ -24,6 +29,81 @@ pub enum TerminalRendererMode {
     Gpu,
     /// Force the portable NSH Canvas `Painter` renderer.
     Canvas,
+}
+
+/// Z-order rendering layer for a [`GpuImagePlacement`].
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GpuImageLayer {
+    /// Drawn beneath terminal cell backgrounds (`z < i32::MIN / 2`).
+    BelowBackground = 0,
+    /// Drawn above cell backgrounds and beneath terminal text (`i32::MIN / 2 <= z < 0`).
+    BelowText = 1,
+    /// Drawn above terminal text (`z >= 0`).
+    #[default]
+    AboveText = 2,
+}
+
+impl GpuImageLayer {
+    /// Decode a `u8` wire discriminant into a [`GpuImageLayer`].
+    #[inline]
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::BelowBackground),
+            1 => Some(Self::BelowText),
+            2 => Some(Self::AboveText),
+            _ => None,
+        }
+    }
+
+    /// Encode this layer as its `u8` wire discriminant (`0`, `1`, or `2`).
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+impl From<ImageLayerKind> for GpuImageLayer {
+    #[inline]
+    fn from(kind: ImageLayerKind) -> Self {
+        match kind {
+            ImageLayerKind::BelowBackground => Self::BelowBackground,
+            ImageLayerKind::BelowText => Self::BelowText,
+            ImageLayerKind::AboveText => Self::AboveText,
+        }
+    }
+}
+
+/// Decoded straight-alpha RGBA8 image texture referenced by one or more [`GpuImagePlacement`]s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuImageTexture {
+    /// Image identifier matching [`GpuImagePlacement::image_id`].
+    pub id: u32,
+    /// Monotonic generation stamp for GPU texture cache invalidation.
+    pub generation: u64,
+    /// Texture width in pixels.
+    pub width: u32,
+    /// Texture height in pixels.
+    pub height: u32,
+    /// Straight-alpha RGBA8 pixel bytes (`width * height * 4`).
+    pub rgba: Arc<[u8]>,
+}
+
+/// Positioned inline Kitty Graphics image placement in logical terminal coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuImagePlacement {
+    /// Image identifier matching a [`GpuImageTexture::id`].
+    pub image_id: u32,
+    /// Generation stamp matching [`GpuImageTexture::generation`].
+    pub image_generation: u64,
+    /// Destination logical bounds `[x, y, width, height]` in points.
+    pub rect: [f32; 4],
+    /// Normalized source crop UVs `[u0, v0, u1, v1]` in `0.0..=1.0`.
+    pub uv_rect: [f32; 4],
+    /// Z-order rendering layer relative to backgrounds and glyphs.
+    pub layer: GpuImageLayer,
+    /// Fine Z-index ordering within [`Self::layer`] (lower draws first).
+    pub z_index: i32,
 }
 
 /// Solid axis-aligned filled rectangle (`QuadInstance::kind`).
@@ -179,6 +259,27 @@ pub struct GpuOverlay<'a> {
     pub cursor_blink_on: bool,
     /// Resolved terminal color theme (supplies selection & search highlight colors).
     pub theme: &'a TerminalTheme,
+    /// Enable OpenType programming ligatures (`liga`/`calt`/`clig`) in GPU text shaping.
+    pub ligatures: bool,
+    /// Optional hovered link span `(row, start_col, end_col)` to underline.
+    pub hovered_link: Option<(u16, u16, u16)>,
+    /// Optional custom WGSL post-processing snippet (or `"crt"` preset) attached to the scene.
+    pub post_process_wgsl: Option<&'a str>,
+}
+
+impl<'a> GpuOverlay<'a> {
+    /// Construct a focused default [`GpuOverlay`] with ligatures enabled and no active IME/link/shader.
+    pub const fn new(theme: &'a TerminalTheme) -> Self {
+        Self {
+            focused: true,
+            composition: None,
+            cursor_blink_on: true,
+            theme,
+            ligatures: true,
+            hovered_link: None,
+            post_process_wgsl: None,
+        }
+    }
 }
 
 /// Complete platform-agnostic GPU scene ready for `wgpu`, WebGL 2, GLES 3, or `GHFR` serialization.
@@ -204,8 +305,38 @@ pub struct GpuScene {
     pub clear_color: [f32; 4],
     /// Batched instanced quads (Pass 1).
     pub quads: Vec<QuadInstance>,
-    /// Styled glyph runs expanded against a glyph atlas (Pass 2).
+    /// Styled glyph runs expanded against the dual-channel glyph atlas (Pass 2).
     pub glyph_runs: Vec<GpuGlyphRun>,
+    /// Enable OpenType ligatures (`liga`/`calt`/`clig`) during Pass 2 text shaping.
+    pub ligatures: bool,
+    /// Visible Kitty Graphics inline image placements sorted by `(layer, z_index)` (Pass 3).
+    pub images: Vec<GpuImagePlacement>,
+    /// Decoded straight-alpha RGBA8 textures referenced by [`Self::images`].
+    pub image_textures: Vec<GpuImageTexture>,
+    /// Optional custom WGSL post-process snippet (or `"crt"` preset) for Pass 4.
+    pub post_process_wgsl: Option<String>,
+}
+
+impl Default for GpuScene {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            cols: 0,
+            rows: 0,
+            width: 1.0,
+            height: 1.0,
+            cell_width: 8.0,
+            line_height: 18.0,
+            padding: 8.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            quads: Vec::new(),
+            glyph_runs: Vec::new(),
+            ligatures: true,
+            images: Vec::new(),
+            image_textures: Vec::new(),
+            post_process_wgsl: None,
+        }
+    }
 }
 
 /// Compile a [`TerminalFrame`] into a minimal batched [`GpuScene`] in strictly
@@ -233,7 +364,7 @@ pub fn build_gpu_scene(
     let mut quads = Vec::with_capacity(visible_rows * 3 + 8);
     let mut glyph_runs = Vec::with_capacity(visible_rows * 2 + 2);
 
-    // Layer 1: Batched cell backgrounds (strictly bounded to visible viewport rows)
+    // Layer 1: Batched cell backgrounds + subtle OSC 133 semantic prompt gutter markers
     for (row_idx, row) in frame.rows_data.iter().take(visible_rows).enumerate() {
         let row_y = pad + (row_idx as f32) * line_h;
         if row_y >= height {
@@ -255,6 +386,31 @@ pub fn build_gpu_scene(
                 kind: QUAD_KIND_SOLID_RECT,
                 params: [0.0; 3],
             });
+        }
+
+        // Subtle left-margin accent pill for OSC 133 shell prompt rows
+        match row.semantic_prompt {
+            SemanticPromptKind::Prompt => {
+                let gx = (pad - 4.5).max(1.0);
+                let gh = (line_h - 4.0).max(2.0);
+                quads.push(QuadInstance {
+                    rect: [gx, row_y + 2.0, 2.5, gh],
+                    color: rgb_rgba(frame.cursor_color, 0.6),
+                    kind: QUAD_KIND_ROUNDED_PILL,
+                    params: [1.25, 0.0, 0.0],
+                });
+            }
+            SemanticPromptKind::Continuation => {
+                let gx = (pad - 4.5).max(1.0);
+                let gh = (line_h - 6.0).max(2.0);
+                quads.push(QuadInstance {
+                    rect: [gx, row_y + 3.0, 2.0, gh],
+                    color: rgb_rgba(frame.cursor_color, 0.28),
+                    kind: QUAD_KIND_ROUNDED_PILL,
+                    params: [1.0, 0.0, 0.0],
+                });
+            }
+            SemanticPromptKind::None => {}
         }
     }
 
@@ -418,6 +574,25 @@ pub fn build_gpu_scene(
         }
     }
 
+    // Layer 4b: Hovered OSC 8 / auto-detected link underline
+    if let Some((link_row, start_col, end_col)) = overlay.hovered_link
+        && link_row < rows
+        && start_col < cols
+    {
+        let clamped_end = end_col.min(cols - 1);
+        if clamped_end >= start_col {
+            let lx = pad + (start_col as f32) * cell_w;
+            let ly = pad + (link_row as f32) * line_h + line_h - 2.2;
+            let lw = ((clamped_end - start_col + 1) as f32) * cell_w;
+            quads.push(QuadInstance {
+                rect: [lx, ly, lw, 2.0],
+                color: rgb_rgba(frame.cursor_color, 0.95),
+                kind: QUAD_KIND_SINGLE_UNDERLINE,
+                params: [1.35, 0.0, 0.0],
+            });
+        }
+    }
+
     // Layer 5: Cursor (hidden while IME composition is active or blink is off)
     let has_composition = overlay.composition.is_some_and(|s| !s.is_empty());
     let cursor = frame.cursor;
@@ -558,6 +733,88 @@ pub fn build_gpu_scene(
         });
     }
 
+    // Layer 8: Kitty Graphics inline image textures & Z-ordered placements
+    let mut image_textures = Vec::with_capacity(frame.image_textures.len());
+    for tex in &frame.image_textures {
+        let expected = (tex.width as usize)
+            .checked_mul(tex.height as usize)
+            .and_then(|px| px.checked_mul(4));
+        if tex.width > 0 && tex.height > 0 && expected == Some(tex.rgba.len()) {
+            image_textures.push(GpuImageTexture {
+                id: tex.id,
+                generation: tex.generation,
+                width: tex.width,
+                height: tex.height,
+                rgba: Arc::clone(&tex.rgba),
+            });
+        }
+    }
+
+    let mut images = Vec::with_capacity(frame.images.len());
+    for p in &frame.images {
+        let Some(tex) = image_textures
+            .iter()
+            .find(|t| t.id == p.image_id && t.generation == p.image_generation)
+        else {
+            continue;
+        };
+
+        let dst_x = pad + (p.viewport_col as f32) * cell_w + (p.cell_offset_x as f32);
+        let dst_y = pad + (p.viewport_row as f32) * line_h + (p.cell_offset_y as f32);
+        let dst_w = if p.pixel_width > 0 {
+            p.pixel_width as f32
+        } else {
+            (p.grid_cols.max(1) as f32) * cell_w
+        };
+        let dst_h = if p.pixel_height > 0 {
+            p.pixel_height as f32
+        } else {
+            (p.grid_rows.max(1) as f32) * line_h
+        };
+        if dst_w <= 0.0 || dst_h <= 0.0 {
+            continue;
+        }
+        // Cull placements completely outside the logical viewport
+        if dst_x + dst_w <= 0.0 || dst_y + dst_h <= 0.0 || dst_x >= width || dst_y >= height {
+            continue;
+        }
+
+        let tw = (tex.width as f32).max(1.0);
+        let th = (tex.height as f32).max(1.0);
+        let sx = (p.source_x as f32).clamp(0.0, tw);
+        let sy = (p.source_y as f32).clamp(0.0, th);
+        let sw = if p.source_width > 0 {
+            (p.source_width as f32).min(tw - sx)
+        } else {
+            tw - sx
+        };
+        let sh = if p.source_height > 0 {
+            (p.source_height as f32).min(th - sy)
+        } else {
+            th - sy
+        };
+        if sw <= 0.0 || sh <= 0.0 {
+            continue;
+        }
+
+        let uv_rect = [sx / tw, sy / th, (sx + sw) / tw, (sy + sh) / th];
+        images.push(GpuImagePlacement {
+            image_id: p.image_id,
+            image_generation: p.image_generation,
+            rect: [dst_x, dst_y, dst_w, dst_h],
+            uv_rect,
+            layer: p.layer.into(),
+            z_index: p.z,
+        });
+    }
+    images.sort_by_key(|img| (img.layer, img.z_index));
+
+    let post_process_wgsl = overlay
+        .post_process_wgsl
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
     GpuScene {
         revision: frame.revision,
         cols,
@@ -570,6 +827,10 @@ pub fn build_gpu_scene(
         clear_color: rgb_rgba(frame.bg, 1.0),
         quads,
         glyph_runs,
+        ligatures: overlay.ligatures,
+        images,
+        image_textures,
+        post_process_wgsl,
     }
 }
 
@@ -588,12 +849,7 @@ pub fn build_default_gpu_scene(frame: &TerminalFrame, theme: &TerminalTheme) -> 
         width: (frame.cols as f32) * cell_w + pad * 2.0,
         height: (frame.rows as f32) * line_h + pad * 2.0,
     };
-    let overlay = GpuOverlay {
-        focused: true,
-        composition: None,
-        cursor_blink_on: true,
-        theme,
-    };
+    let overlay = GpuOverlay::new(theme);
     build_gpu_scene(frame, &metrics, &overlay)
 }
 
@@ -644,7 +900,8 @@ mod tests {
 
     use super::*;
     use crate::engine::{
-        BgSpan, CellAttrs, FrameCursor, FrameRow, FrameRun, HighlightSpan, ScrollbarInfo,
+        BgSpan, CellAttrs, FrameCursor, FrameImageData, FrameImagePlacement, FrameRow, FrameRun,
+        HighlightSpan, ScrollbarInfo,
     };
     use crate::theme::TerminalThemeName;
 
@@ -670,12 +927,13 @@ mod tests {
     }
 
     #[test]
-    fn build_gpu_scene_emits_all_layers_and_respects_viewport_bounds() {
+    fn build_gpu_scene_emits_all_layers_images_prompts_and_hover_links() {
         let theme = TerminalTheme::from_name(TerminalThemeName::TokyoNight, true);
         let row0 = Arc::new(FrameRow {
             id: [1, 0],
             wrapped: false,
             selection: Some((0, 4)),
+            semantic_prompt: SemanticPromptKind::Prompt,
             bgs: vec![BgSpan {
                 col: 0,
                 cols: 5,
@@ -710,6 +968,9 @@ mod tests {
             ],
         });
 
+        let rgba: Arc<[u8]> = Arc::from(vec![
+            255u8, 0, 128, 255, 0, 255, 128, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ]);
         let frame = TerminalFrame {
             cols: 40,
             rows: 4,
@@ -738,6 +999,53 @@ mod tests {
                 end_col: 4,
                 active: true,
             }],
+            images: vec![
+                FrameImagePlacement {
+                    image_id: 7,
+                    image_generation: 1,
+                    placement_id: 2,
+                    layer: ImageLayerKind::AboveText,
+                    z: 5,
+                    viewport_col: 12,
+                    viewport_row: 0,
+                    grid_cols: 4,
+                    grid_rows: 2,
+                    cell_offset_x: 0,
+                    cell_offset_y: 0,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                    source_x: 0,
+                    source_y: 0,
+                    source_width: 2,
+                    source_height: 2,
+                },
+                FrameImagePlacement {
+                    image_id: 7,
+                    image_generation: 1,
+                    placement_id: 1,
+                    layer: ImageLayerKind::BelowBackground,
+                    z: -10,
+                    viewport_col: 2,
+                    viewport_row: 0,
+                    grid_cols: 2,
+                    grid_rows: 1,
+                    cell_offset_x: 0,
+                    cell_offset_y: 0,
+                    pixel_width: 16,
+                    pixel_height: 18,
+                    source_x: 0,
+                    source_y: 0,
+                    source_width: 0,
+                    source_height: 0,
+                },
+            ],
+            image_textures: vec![FrameImageData {
+                id: 7,
+                generation: 1,
+                width: 2,
+                height: 2,
+                rgba,
+            }],
         };
 
         let metrics = GpuMetrics {
@@ -750,14 +1058,20 @@ mod tests {
             height: 88.0,
         };
         let overlay = GpuOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
+            hovered_link: Some((0, 0, 4)),
+            post_process_wgsl: Some("crt"),
+            ..GpuOverlay::new(&theme)
         };
 
         let scene = build_gpu_scene(&frame, &metrics, &overlay);
         assert_eq!(scene.revision, 9);
+        assert!(scene.ligatures);
+        assert_eq!(scene.post_process_wgsl.as_deref(), Some("crt"));
+        assert_eq!(scene.image_textures.len(), 1);
+        assert_eq!(scene.images.len(), 2);
+        // Sorted by (layer, z_index): BelowBackground before AboveText
+        assert_eq!(scene.images[0].layer, GpuImageLayer::BelowBackground);
+        assert_eq!(scene.images[1].layer, GpuImageLayer::AboveText);
         assert!(
             scene
                 .quads
@@ -770,7 +1084,21 @@ mod tests {
                 .iter()
                 .any(|q| q.kind == QUAD_KIND_DOUBLE_UNDERLINE)
         );
-        assert!(scene.quads.iter().any(|q| q.kind == QUAD_KIND_ROUNDED_PILL));
+        assert!(
+            scene
+                .quads
+                .iter()
+                .any(|q| q.kind == QUAD_KIND_SINGLE_UNDERLINE)
+        );
+        // Both prompt gutter pill + scrollbar pill present
+        assert!(
+            scene
+                .quads
+                .iter()
+                .filter(|q| q.kind == QUAD_KIND_ROUNDED_PILL)
+                .count()
+                >= 2
+        );
         // Inverted glyph re-drawn atop block cursor at (0,0)
         assert!(
             scene
@@ -785,9 +1113,7 @@ mod tests {
             &metrics,
             &GpuOverlay {
                 focused: false,
-                composition: None,
-                cursor_blink_on: true,
-                theme: &theme,
+                ..GpuOverlay::new(&theme)
             },
         );
         assert!(
@@ -802,10 +1128,8 @@ mod tests {
             &frame,
             &metrics,
             &GpuOverlay {
-                focused: true,
                 composition: Some("你好"),
-                cursor_blink_on: true,
-                theme: &theme,
+                ..GpuOverlay::new(&theme)
             },
         );
         assert!(ime.glyph_runs.iter().any(|g| g.text == "你好"));
@@ -819,12 +1143,12 @@ mod tests {
     #[test]
     fn ultra_long_buffer_scene_strictly_bounded_to_viewport_rows() {
         let theme = TerminalTheme::default();
-        // Simulate a TerminalFrame with far more rows_data than viewport rows=24
         let make_row = |i: u64| {
             Arc::new(FrameRow {
                 id: [i, 0],
                 wrapped: true,
                 selection: None,
+                semantic_prompt: SemanticPromptKind::None,
                 bgs: vec![BgSpan {
                     col: 0,
                     cols: 80,
@@ -854,6 +1178,8 @@ mod tests {
                 len: 24,
             },
             search_highlights: vec![],
+            images: vec![],
+            image_textures: vec![],
         };
         let scene = build_default_gpu_scene(&frame, &theme);
         assert_eq!(scene.glyph_runs.len(), 24);

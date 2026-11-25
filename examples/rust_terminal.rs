@@ -1,6 +1,7 @@
 //! Standalone Rust (RS) mode example demonstrating BOTH first-class `nsh-ghostty`
-//! integrations in pure Rust:
-//! 1. Native `ghostty_terminal()` fluent builder (GPU surface + Canvas fallback)
+//! integrations in pure Rust on NSH 0.7:
+//! 1. Native `ghostty_terminal()` fluent builder (GPU surface + Canvas fallback,
+//!    Color Emoji, OpenType ligatures, OSC 133 prompts, auto URLs, custom themes, CRT shader)
 //! 2. Drop-in `ghostty_provider().child(nsh_base::terminal())`
 
 use nsh_base::{Terminal, TerminalApi, terminal};
@@ -37,22 +38,27 @@ fn RustTerminalApp() -> impl IntoElement {
                         .on_press(move || {
                             let banner = concat!(
                                 "\x1b]2;Ghostty Rust Demo\x07",
+                                "\x1b]133;A\x07$ \x1b]133;B\x07demo -> => != ===\r\n",
+                                "\x1b]133;C\x07",
                                 "\x1b[1;36mnsh-ghostty\x1b[0m ",
                                 "\x1b[4:3;58:2::255:90:90mlibghostty-vt\x1b[0m ",
-                                "中文日本語🚀\r\n",
+                                "中文日本語 🎨🚀🔥 https://github.com/richerfu/nsh-ghostty\r\n",
+                                "\x1b]133;D;0\x07",
                             );
                             if use_provider_mode.get_untracked() {
                                 if let Some(api) = base_ref.api::<TerminalApi>() {
-                                    api.write(banner.to_owned());
+                                    api.write_bytes(banner.as_bytes());
                                     status.set("Wrote via GhosttyProvider".to_owned());
                                 }
                             } else if let Some(api) = native_ref.api::<GhosttyTerminalApi>() {
                                 api.write_bytes(banner.as_bytes());
                                 let pkt = api.gpu_packet();
+                                let link = api.link_at(45, 1).unwrap_or_default();
                                 status.set(format!(
-                                    "Backend={} Packet={}B",
+                                    "Backend={} Packet={}B Link={}",
                                     api.renderer_backend(),
-                                    pkt.len()
+                                    pkt.len(),
+                                    !link.is_empty()
                                 ));
                             }
                         })
@@ -125,6 +131,9 @@ fn RustTerminalApp() -> impl IntoElement {
                     .line_height(px(18.0))
                     .cursor_style(GhosttyCursorStyle::Block)
                     .cursor_blink(true)
+                    .ligatures(true)
+                    .auto_detect_links(true)
+                    .clipboard_read(true)
                     .scrollback(10_000)
                     .padding(px(8.0))
                     .flex_1()
@@ -166,9 +175,13 @@ fn main() {
     app.wait_for("text:Wrote via GhosttyProvider")
         .expect("provider write confirmed");
 
+    let caps = Ghostty::capabilities();
     println!(
-        "nsh-ghostty Rust example OK (VT={}, GPU={})",
+        "nsh-ghostty Rust example OK (VT={}, GPU={}, kitty={}, ligatures={}, emoji={})",
         Ghostty::backend(),
-        Ghostty::gpu_backend()
+        Ghostty::gpu_backend(),
+        caps["kittyGraphics"],
+        caps["ligatures"],
+        caps["colorEmoji"],
     );
 }

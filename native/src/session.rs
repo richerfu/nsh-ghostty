@@ -55,6 +55,10 @@ fn event_to_json(event: GhosttyEvent) -> JsonValue {
             "type": "clipboardWrite",
             "text": text,
         }),
+        GhosttyEvent::ClipboardRead { location } => json!({
+            "type": "clipboardRead",
+            "location": location,
+        }),
         GhosttyEvent::DesktopNotification { title, body } => json!({
             "type": "notification",
             "title": title,
@@ -275,6 +279,7 @@ impl GhosttySession {
             alt,
             shift,
             cmd: meta,
+            ..Default::default()
         };
         self.engine.encode_key(
             &key,
@@ -324,22 +329,100 @@ impl GhosttySession {
     pub fn pwd(&self) -> String {
         self.engine.pwd()
     }
+
+    /// Apply a custom JSON color theme override on top of the active theme, returning `true` on success.
+    pub fn set_custom_theme(&mut self, json: String) -> bool {
+        match self.engine.set_custom_theme_json(&json) {
+            Ok(()) => {
+                self.theme = self.engine.theme().clone();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Jump the viewport to the previous OSC 133 semantic shell prompt, returning `true` if moved.
+    pub fn jump_to_prev_prompt(&mut self) -> bool {
+        self.engine.jump_to_prev_prompt()
+    }
+
+    /// Jump the viewport to the next OSC 133 semantic shell prompt, returning `true` if moved.
+    pub fn jump_to_next_prompt(&mut self) -> bool {
+        self.engine.jump_to_next_prompt()
+    }
+
+    /// Select the OSC 133 command output block containing viewport cell `(col, row)` and return its text.
+    pub fn select_command_output(&mut self, col: u32, row: u32) -> String {
+        let col = col.min(u16::MAX as u32) as u16;
+        let row = row.min(u16::MAX as u32) as u16;
+        self.engine.select_command_output(col, row)
+    }
+
+    /// Detect an OSC 8 hyperlink, URL, or `path:line[:col]` file reference at viewport cell `(col, row)`.
+    pub fn link_at(&self, col: u32, row: u32) -> Option<String> {
+        let col = col.min(u16::MAX as u32) as u16;
+        let row = row.min(u16::MAX as u32) as u16;
+        self.engine.detect_link_at(col, row).map(|link| link.url)
+    }
+
+    /// Return the number of currently active Kitty Graphics and injected inline images.
+    pub fn kitty_image_count(&self) -> u32 {
+        self.engine.kitty_image_count().min(u32::MAX as usize) as u32
+    }
+
+    /// Inject a raw RGBA8 inline image at viewport cell `(col, row)` spanning `cols` x `rows` cells,
+    /// returning its assigned image ID (or `0` if dimensions or buffer length are invalid).
+    #[allow(clippy::too_many_arguments)]
+    pub fn inject_inline_image_rgba(
+        &mut self,
+        col: u32,
+        row: u32,
+        cols: u32,
+        rows: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> u32 {
+        let col = col.min(u16::MAX as u32) as u16;
+        let row = row.min(u16::MAX as u32) as u16;
+        let cols = cols.clamp(1, u16::MAX as u32) as u16;
+        let rows = rows.clamp(1, u16::MAX as u32) as u16;
+        self.engine
+            .inject_inline_image_rgba(col, row, cols, rows, width, height, rgba)
+    }
+
+    /// Encode an OSC 52 clipboard read reply (`ESC ] 52 ; c ; <base64> ESC \`) for the given clipboard text.
+    pub fn reply_clipboard_read(&self, text: String) -> Vec<u8> {
+        self.engine.encode_clipboard_read_reply(&text)
+    }
 }
 
 /// Static utility module exposing `libghostty-vt` runtime diagnostics, GPU backend info,
-/// paste safety validation, color parsing, and bundled terminfo/shell-integration paths.
+/// capability flags, paste safety validation, color parsing, and bundled terminfo/shell-integration paths.
 #[module]
 pub struct Ghostty;
 
 #[module]
 impl Ghostty {
-    /// Return the active VT emulation backend identifier (`"libghostty-vt"` on desktop/iOS native, `"vte-fallback"` on wasm32/HarmonyOS/Android).
+    /// Return the active VT emulation backend identifier (`"libghostty-vt"` on native/cross builds, `"vte-fallback"` on pure-Rust fallback builds).
     pub fn backend() -> String {
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         {
             "libghostty-vt".to_owned()
         }
-        #[cfg(any(target_arch = "wasm32", target_env = "ohos", target_os = "android"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        ))]
         {
             "vte-fallback".to_owned()
         }
@@ -354,25 +437,66 @@ impl Ghostty {
 
     /// Return the linked `libghostty-vt` version string on native platforms, or `"vte-fallback"` when using the pure-Rust VT fallback.
     pub fn version() -> String {
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         {
             ghostty_vt::build_info::version_string()
                 .unwrap_or_else(|_| ghostty_vt::build_info::pinned_version())
                 .to_owned()
         }
-        #[cfg(any(target_arch = "wasm32", target_env = "ohos", target_os = "android"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        ))]
         {
             "vte-fallback".to_owned()
         }
     }
 
+    /// Return a JSON object describing all terminal, GPU, graphics, shaping, and platform capabilities enabled in this build.
+    pub fn capabilities() -> JsonValue {
+        json!({
+            "vtBackend": Self::backend(),
+            "vtVersion": Self::version(),
+            "gpuBackend": Self::gpu_backend(),
+            "kittyGraphics": true,
+            "colorEmoji": true,
+            "ligatures": true,
+            "osc133Prompts": true,
+            "autoLinks": true,
+            "postProcessShader": cfg!(all(feature = "gpu", not(target_arch = "wasm32"))),
+            "clipboardRead": true,
+            "pty": cfg!(all(feature = "pty", not(target_arch = "wasm32"))),
+        })
+    }
+
     /// Check whether `text` is safe to paste without injecting newlines or breaking out of bracketed paste mode.
     pub fn is_paste_safe(text: String) -> bool {
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         {
             ghostty_vt::paste::is_safe(&text)
         }
-        #[cfg(any(target_arch = "wasm32", target_env = "ohos", target_os = "android"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        ))]
         {
             !text.contains('\n') && !text.contains("\x1b[201~")
         }
@@ -384,7 +508,13 @@ impl Ghostty {
         if trimmed.is_empty() {
             return None;
         }
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         if let Ok(c) = ghostty_vt::style::RgbColor::parse(trimmed) {
             return Some(Rgb(c.r, c.g, c.b).to_hex());
         }
@@ -393,13 +523,25 @@ impl Ghostty {
 
     /// Return the filesystem directory containing Ghostty's bundled `xterm-ghostty` terminfo database, if available.
     pub fn terminfo_dir() -> Option<String> {
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         {
             ghostty_vt::terminfo::dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned())
         }
-        #[cfg(any(target_arch = "wasm32", target_env = "ohos", target_os = "android"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        ))]
         {
             None
         }
@@ -407,13 +549,25 @@ impl Ghostty {
 
     /// Return the filesystem directory containing Ghostty's bundled shell integration scripts, if available.
     pub fn shell_integration_dir() -> Option<String> {
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         {
             ghostty_vt::shell_integration::resources_dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned())
         }
-        #[cfg(any(target_arch = "wasm32", target_env = "ohos", target_os = "android"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        ))]
         {
             None
         }
@@ -474,24 +628,31 @@ impl GhosttyPty {
             cmd.cwd(dir);
         }
         cmd.env("COLORTERM", "truecolor");
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         if let Ok(terminfo) = ghostty_vt::terminfo::dir() {
             cmd.env("TERM", ghostty_vt::terminfo::TERM);
             cmd.env("TERMINFO", terminfo);
         } else {
             cmd.env("TERM", "xterm-256color");
         }
-        #[cfg(any(target_arch = "wasm32", target_env = "ohos", target_os = "android"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        ))]
         cmd.env("TERM", "xterm-256color");
 
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| format!("failed to spawn `{program}`: {e}"))?;
-        // Drop the slave handle immediately in the parent so the master reader receives EOF
-        // as soon as the child process exits.
-        drop(pair.slave);
-
+        // Acquire master reader/writer and start the background reader thread BEFORE spawning the
+        // child process so short-lived children on macOS/BSD PTYs never close the slave before
+        // `reader.read()` is active in the kernel.
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -502,9 +663,11 @@ impl GhosttyPty {
             .map_err(|e| format!("failed to take PTY writer: {e}"))?;
 
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(0);
         std::thread::Builder::new()
             .name("ghostty-pty-reader".to_owned())
             .spawn(move || {
+                let _ = ready_tx.send(());
                 let mut buf = [0u8; 4096];
                 loop {
                     match reader.read(&mut buf) {
@@ -520,6 +683,15 @@ impl GhosttyPty {
                 }
             })
             .map_err(|e| format!("failed to spawn PTY reader thread: {e}"))?;
+        let _ = ready_rx.recv();
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("failed to spawn `{program}`: {e}"))?;
+        // Drop the slave handle immediately in the parent so the master reader receives EOF
+        // as soon as the child process exits.
+        drop(pair.slave);
 
         Ok(Self {
             master: pair.master,
@@ -606,13 +778,43 @@ mod tests {
     #[test]
     fn ghostty_module_diagnostics_and_utilities() {
         let backend = Ghostty::backend();
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         assert_eq!(backend, "libghostty-vt");
-        #[cfg(any(target_arch = "wasm32", target_env = "ohos", target_os = "android"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        ))]
         assert_eq!(backend, "vte-fallback");
 
         assert!(!Ghostty::version().is_empty());
         assert!(!Ghostty::gpu_backend().is_empty());
+
+        let caps = Ghostty::capabilities();
+        assert_eq!(caps["vtBackend"], backend);
+        assert_eq!(caps["vtVersion"], Ghostty::version());
+        assert_eq!(caps["kittyGraphics"], true);
+        assert_eq!(caps["colorEmoji"], true);
+        assert_eq!(caps["ligatures"], true);
+        assert_eq!(caps["osc133Prompts"], true);
+        assert_eq!(caps["autoLinks"], true);
+        assert_eq!(caps["clipboardRead"], true);
+        assert_eq!(
+            caps["postProcessShader"],
+            cfg!(all(feature = "gpu", not(target_arch = "wasm32")))
+        );
+        assert_eq!(
+            caps["pty"],
+            cfg!(all(feature = "pty", not(target_arch = "wasm32")))
+        );
 
         assert!(Ghostty::is_paste_safe("git status --short".to_owned()));
         assert!(!Ghostty::is_paste_safe("echo a\nrm -rf /".to_owned()));
@@ -628,11 +830,92 @@ mod tests {
         );
         assert_eq!(Ghostty::parse_color("   ".to_owned()), None);
 
-        #[cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
         {
             assert!(Ghostty::terminfo_dir().is_some());
             assert!(Ghostty::shell_integration_dir().is_some());
         }
+    }
+
+    #[test]
+    fn session_custom_theme_osc133_links_kitty_images_and_clipboard_reply() {
+        let mut session = GhosttySession::new(80, 10, 200);
+
+        // Custom theme JSON validation
+        assert!(
+            session.set_custom_theme(
+                r##"{"background":"#101218","foreground":"#f0f4ff","palette":{"1":"#ff3366"}}"##
+                    .to_owned()
+            )
+        );
+        assert!(!session.set_custom_theme("not valid json".to_owned()));
+
+        // OSC 133 semantic prompts & command output selection + auto URL/file-path detection
+        session.write("\x1b]133;A\x07$ \x1b]133;B\x07echo first\r\n\x1b]133;C\x07first-output\r\n\x1b]133;D;0\x07".to_owned());
+        for i in 0..12 {
+            session.write(format!("filler line {i}\r\n"));
+        }
+        session.write("\x1b]133;A\x07$ \x1b]133;B\x07check https://example.com/docs and native/src/session.rs:42:5\r\n\x1b]133;C\x07second-output\r\n\x1b]133;D;0\x07".to_owned());
+
+        // Find the line containing the URL in the current viewport and test link_at
+        let screen = session.screen_text();
+        let url_row = screen
+            .lines()
+            .position(|l| l.contains("https://example.com/docs"))
+            .expect("url row visible");
+        let url_line = screen.lines().nth(url_row).unwrap();
+        let url_col = url_line.find("https://").unwrap() as u32;
+        assert_eq!(
+            session.link_at(url_col + 4, url_row as u32).as_deref(),
+            Some("https://example.com/docs")
+        );
+        let file_col = url_line.find("native/src/session.rs").unwrap() as u32;
+        assert_eq!(
+            session.link_at(file_col + 2, url_row as u32).as_deref(),
+            Some("native/src/session.rs:42:5")
+        );
+
+        let out_row = screen
+            .lines()
+            .position(|l| l.contains("second-output"))
+            .expect("output row visible") as u32;
+        let selected_output = session.select_command_output(2, out_row);
+        assert!(
+            selected_output.contains("second-output"),
+            "unexpected command output selection: {selected_output:?}"
+        );
+
+        // Prompt jump up into scrollback and back down
+        assert!(session.jump_to_prev_prompt());
+        let _ = session.jump_to_next_prompt();
+
+        // Inject RGBA inline image and verify count + invalid input safety
+        assert_eq!(session.kitty_image_count(), 0);
+        assert_eq!(
+            session.inject_inline_image_rgba(0, 0, 4, 2, 2, 2, vec![0; 3]),
+            0
+        );
+        let rgba = [0xff, 0x20, 0x80, 0xff].repeat(4);
+        let image_id = session.inject_inline_image_rgba(2, 1, 6, 3, 2, 2, rgba);
+        assert!(image_id > 0);
+        assert_eq!(session.kitty_image_count(), 1);
+
+        // Verify GHFR v2 gpu_packet carries the injected inline image placement & texture
+        let pkt = session.gpu_packet();
+        let decoded = crate::gpu::packet::decode_packet(&pkt).expect("valid GHFR v2 packet");
+        assert_eq!(decoded.images.len(), 1);
+        assert_eq!(decoded.image_textures.len(), 1);
+        assert_eq!(decoded.images[0].image_id, image_id);
+
+        // OSC 52 clipboard read reply encoding
+        let reply = session.reply_clipboard_read("hello clipboard".to_owned());
+        assert_eq!(reply, b"\x1b]52;c;aGVsbG8gY2xpcGJvYXJk\x1b\\");
     }
 
     #[test]

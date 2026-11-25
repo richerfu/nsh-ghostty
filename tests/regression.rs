@@ -11,8 +11,9 @@ use nsh_core::{
     prelude::{KeyEvent, SharedString},
 };
 use nsh_ghostty::{
-    Ghostty, GhosttyCursorStyle, GhosttyEmulator, GhosttyEngine, GhosttyEvent, PaintMetrics,
-    PaintOverlay, Rgb, TerminalTheme, TerminalThemeName, UnderlineKind,
+    DetectedLinkKind, Ghostty, GhosttyCursorStyle, GhosttyEmulator, GhosttyEngine, GhosttyEvent,
+    GhosttySession, ImageLayerKind, PaintMetrics, PaintOverlay, Rgb, SemanticPromptKind,
+    TerminalTheme, TerminalThemeName, UnderlineKind,
     input::{SinkText, TermMouseButton, should_handle_in_key_down},
     paint_frame,
 };
@@ -756,6 +757,7 @@ fn ultra_long_lines_massive_scrollback_and_huge_malformed_sequences_stay_fast_an
             composition: None,
             cursor_blink_on: true,
             theme: cap_eng.theme(),
+            hovered_link: None,
         },
     )
     .finish();
@@ -836,6 +838,7 @@ fn paint_frame_row_cache_ptr_eq_and_batched_draw_ops() {
             composition: None,
             cursor_blink_on: false,
             theme: single.theme(),
+            hovered_link: None,
         },
     )
     .finish();
@@ -868,6 +871,7 @@ fn paint_frame_row_cache_ptr_eq_and_batched_draw_ops() {
             composition: Some("拼音"),
             cursor_blink_on: true,
             theme: fancy.theme(),
+            hovered_link: None,
         },
     )
     .finish();
@@ -910,6 +914,7 @@ fn paint_frame_row_cache_ptr_eq_and_batched_draw_ops() {
                 composition: None,
                 cursor_blink_on: true,
                 theme: fancy.theme(),
+                hovered_link: None,
             },
         )
         .finish();
@@ -918,7 +923,319 @@ fn paint_frame_row_cache_ptr_eq_and_batched_draw_ops() {
 }
 
 // ---------------------------------------------------------------------------
-// 13. Optional PTY feature integration check
+// 13. Phase 2: Custom Theme JSON, Kitty Graphics, OSC 133, Auto Links, OSC 52 Read
+// ---------------------------------------------------------------------------
+
+#[test]
+fn custom_runtime_theme_json_patch_and_error_handling() {
+    let base = TerminalTheme::from_name(TerminalThemeName::TokyoNight, true);
+    let patched = base
+        .apply_custom_json(
+            r##"{
+                "background": "#0a0e14",
+                "foreground": "#f0f4f8",
+                "cursor": "rgb:ff/88/00",
+                "selectionBackground": "#234",
+                "selectionForeground": "#ffffff",
+                "palette": { "0": "#111111", "1": "coral" }
+            }"##,
+        )
+        .expect("valid custom theme JSON");
+    assert_eq!(patched.background, Rgb(0x0a, 0x0e, 0x14));
+    assert_eq!(patched.foreground, Rgb(0xf0, 0xf4, 0xf8));
+    assert_eq!(patched.cursor, Rgb(0xff, 0x88, 0x00));
+    assert_eq!(patched.selection_bg, Rgb(0x22, 0x33, 0x44));
+    assert_eq!(patched.selection_fg, Some(Rgb(0xff, 0xff, 0xff)));
+    assert_eq!(patched.palette[0], Rgb(0x11, 0x11, 0x11));
+    assert_eq!(patched.palette[1], Rgb(0xff, 0x7f, 0x50)); // X11 coral
+
+    // Array palette syntax + GhosttyEngine::set_custom_theme_json
+    let mut eng = engine(40, 6);
+    eng.set_custom_theme_json(
+        r##"{"background":"#121620","foreground":"#e6edf3","palette":["#000000","#dd2233"]}"##,
+    )
+    .expect("engine custom theme applies");
+    eng.feed(b"\x1b[31mRED\x1b[0m");
+    let frame = eng.frame();
+    assert_eq!(frame.bg, Rgb(0x12, 0x16, 0x20));
+    assert_eq!(frame.fg, Rgb(0xe6, 0xed, 0xf3));
+    assert_eq!(
+        find_run(&frame, "RED").attrs.fg,
+        Some(Rgb(0xdd, 0x22, 0x33))
+    );
+
+    // Invalid JSON / invalid color returns Err without corrupting existing theme
+    assert!(eng.set_custom_theme_json("not-json").is_err());
+    assert!(
+        eng.set_custom_theme_json(r#"{"background":"not-a-color"}"#)
+            .is_err()
+    );
+    assert_eq!(eng.theme().background, Rgb(0x12, 0x16, 0x20));
+}
+
+#[test]
+fn kitty_graphics_protocol_apc_layered_placements_caching_and_painter() {
+    let mut eng = engine(40, 10);
+
+    // 1. Feed a real Kitty Graphics RGBA APC (2x2 red image: 16 bytes -> base64)
+    // 4 pixels of [255, 0, 0, 255] = "/wAA//8AAP//AAD//wAA/w=="? Let's encode cleanly:
+    // Each pixel = [255, 0, 0, 255]; 4 pixels = [0xff,0x00,0x00,0xff] x 4
+    // Base64 of 16 bytes [ff,00,00,ff, ff,00,00,ff, ff,00,00,ff, ff,00,00,ff]:
+    // ff 00 00 -> /wAA, ff ff 00 -> //8A, 00 ff ff -> AP//, 00 00 ff -> AAD/, ff 00 00 -> /wAA, ff -> /w==
+    let apc = "\x1b_Ga=T,f=32,s=2,v=2,i=42,c=2,r=1;/wAA//8AAP//AAD//wAA/w==\x1b\\";
+    eng.feed(apc.as_bytes());
+    assert!(
+        eng.kitty_image_count() >= 1,
+        "Kitty Graphics APC should register image in terminal"
+    );
+
+    // 2. Also inject 3 explicit Z-layer images (BelowBackground, BelowText, AboveText)
+    let rgba = [20u8, 180, 255, 255].repeat(4);
+    let id_above = eng.inject_inline_image_rgba_layered(
+        0,
+        2,
+        4,
+        2,
+        2,
+        2,
+        rgba.clone(),
+        ImageLayerKind::AboveText,
+        5,
+    );
+    let id_below_bg = eng.inject_inline_image_rgba_layered(
+        0,
+        2,
+        4,
+        2,
+        2,
+        2,
+        rgba.clone(),
+        ImageLayerKind::BelowBackground,
+        -10,
+    );
+    let id_below_txt =
+        eng.inject_inline_image_rgba_layered(0, 2, 4, 2, 2, 2, rgba, ImageLayerKind::BelowText, -1);
+    assert!(id_above > 0 && id_below_bg > 0 && id_below_txt > 0);
+
+    let f1 = eng.frame();
+    assert!(f1.images.len() >= 3);
+    assert!(f1.image_textures.len() >= 3);
+
+    // Verify Z-order sorting: BelowBackground <= BelowText <= AboveText
+    for win in f1.images.windows(2) {
+        assert!(
+            (win[0].layer, win[0].z) <= (win[1].layer, win[1].z),
+            "images must be Z-sorted: {:?} vs {:?}",
+            win[0],
+            win[1]
+        );
+    }
+
+    // Texture Arc bytes should be cached by (id, generation) across frames
+    let f2 = eng.frame();
+    let tex1 = f1.image_textures.iter().find(|t| t.id == id_above).unwrap();
+    let tex2 = f2.image_textures.iter().find(|t| t.id == id_above).unwrap();
+    assert!(
+        Arc::ptr_eq(&tex1.rgba, &tex2.rgba),
+        "unchanged Kitty image texture RGBA should stay Arc-cached across frames"
+    );
+
+    // Canvas painter emits DrawImage ops for Kitty Graphics images
+    let drawing = paint_frame(
+        &f1,
+        &default_metrics(40, 10),
+        &PaintOverlay::new(eng.theme()),
+    )
+    .finish();
+    assert!(
+        drawing
+            .ops
+            .iter()
+            .any(|op| matches!(op, CanvasOp::DrawImage { .. })),
+        "paint_frame must emit CanvasOp::DrawImage for Kitty Graphics placements"
+    );
+}
+
+#[test]
+fn osc133_semantic_prompts_navigation_output_selection_and_gutter_markers() {
+    let mut eng = engine(60, 8);
+    for i in 0..4 {
+        eng.feed(
+            format!(
+                "\x1b]133;A\x07user@host$ \x1b]133;B\x07echo run-{i}\r\n\x1b]133;C\x07output-for-run-{i}\r\nsecond-line-{i}\r\n\x1b]133;D;0\x07"
+            )
+            .as_bytes(),
+        );
+        for k in 0..4 {
+            eng.feed(format!("filler-{i}-{k}\r\n").as_bytes());
+        }
+    }
+
+    // Current frame should have at least one prompt row marked with SemanticPromptKind::Prompt
+    eng.scroll_to_top();
+    let top_frame = eng.frame();
+    assert!(
+        top_frame
+            .rows_data
+            .iter()
+            .any(|r| r.semantic_prompt == SemanticPromptKind::Prompt),
+        "OSC 133;A rows must carry SemanticPromptKind::Prompt"
+    );
+
+    // Painter emits gutter marker rect for prompt rows
+    let drawing = paint_frame(
+        &top_frame,
+        &default_metrics(60, 8),
+        &PaintOverlay::new(eng.theme()),
+    )
+    .finish();
+    let fill_rects = drawing
+        .ops
+        .iter()
+        .filter(|op| matches!(op, CanvasOp::FillRect(_)))
+        .count();
+    assert!(
+        fill_rects >= 2,
+        "expected canvas bg + OSC 133 prompt gutter marker FillRects, got {fill_rects}"
+    );
+
+    // Select command output for the first prompt's output row (row 1 = "output-for-run-0")
+    let out = eng.select_command_output(2, 1);
+    assert!(
+        out.contains("output-for-run-0"),
+        "select_command_output must capture command output block, got: {out:?}"
+    );
+
+    // Jump prev / next across prompts in scrollback
+    eng.scroll_to_bottom();
+    let bottom_off = eng.scrollbar().offset;
+    assert!(
+        eng.jump_to_prev_prompt(),
+        "jump_to_prev_prompt should scroll up to prior prompt"
+    );
+    let prev_off = eng.scrollbar().offset;
+    assert!(
+        prev_off < bottom_off,
+        "offset should move upward: {prev_off} < {bottom_off}"
+    );
+    assert!(
+        eng.jump_to_next_prompt(),
+        "jump_to_next_prompt should advance toward newer prompt"
+    );
+    assert!(eng.scrollbar().offset > prev_off);
+}
+
+#[test]
+fn auto_url_and_filepath_link_detection_and_hover_underline() {
+    let mut eng = engine(100, 6);
+    eng.feed(
+        "Link: \x1b]8;;https://osc8.dev\x07OSC8\x1b]8;;\x07 https://github.com/richerfu/nsh-ghostty file:///tmp/a.txt\r\n"
+            .as_bytes(),
+    );
+    eng.feed("中文 mailto:dev@example.com native/src/engine.rs:42:5 end\r\n".as_bytes());
+
+    // OSC 8 takes priority
+    let osc8 = eng.detect_link_at(7, 0).expect("OSC 8 link detected");
+    assert_eq!(osc8.kind, DetectedLinkKind::Osc8);
+    assert_eq!(osc8.url, "https://osc8.dev");
+
+    // Auto HTTP(S) URL
+    let https = eng.detect_link_at(15, 0).expect("https URL detected");
+    assert_eq!(https.kind, DetectedLinkKind::Url);
+    assert_eq!(https.url, "https://github.com/richerfu/nsh-ghostty");
+
+    // Auto file:// URL
+    let file_url = eng.detect_link_at(58, 0).expect("file:// URL detected");
+    assert_eq!(file_url.kind, DetectedLinkKind::Url);
+    assert_eq!(file_url.url, "file:///tmp/a.txt");
+
+    // Wide CJK ("中文" = cols 0..4, space = col 4) followed by mailto: (col 5..27) and file path:line:col
+    let mailto = eng
+        .detect_link_at(10, 1)
+        .expect("mailto link detected after CJK");
+    assert_eq!(mailto.kind, DetectedLinkKind::Url);
+    assert_eq!(mailto.url, "mailto:dev@example.com");
+
+    let fp = eng
+        .detect_link_at(32, 1)
+        .expect("file path:line:col detected");
+    assert_eq!(fp.kind, DetectedLinkKind::FilePath);
+    assert_eq!(fp.url, "native/src/engine.rs:42:5");
+
+    // Outside links -> None
+    assert!(eng.detect_link_at(0, 0).is_none());
+
+    // Painter draws hover underline when PaintOverlay.hovered_link is set
+    let frame = eng.frame();
+    let plain = paint_frame(
+        &frame,
+        &default_metrics(100, 6),
+        &PaintOverlay::new(eng.theme()),
+    )
+    .finish();
+    let mut hovered_overlay = PaintOverlay::new(eng.theme());
+    hovered_overlay.hovered_link = Some((0, https.start_col, https.end_col));
+    let hovered = paint_frame(&frame, &default_metrics(100, 6), &hovered_overlay).finish();
+    assert!(
+        hovered.ops.len() > plain.ops.len(),
+        "hovered_link overlay must emit underline draw ops"
+    );
+}
+
+#[test]
+fn osc52_clipboard_read_gating_base64_reply_and_session_capabilities() {
+    let mut eng = engine(60, 6);
+    // Disabled by default -> OSC 52 `?` must NOT emit ClipboardRead
+    assert!(!eng.is_clipboard_read_allowed());
+    let suppressed = eng.feed(b"\x1b]52;c;?\x07");
+    assert!(
+        !suppressed
+            .iter()
+            .any(|e| matches!(e, GhosttyEvent::ClipboardRead { .. })),
+        "clipboard read must be blocked when clipboard_read_allowed is false"
+    );
+
+    // Enable clipboard read -> both BEL and ST terminators emit ClipboardRead
+    eng.set_clipboard_read_allowed(true);
+    assert!(eng.is_clipboard_read_allowed());
+    let ev_bel = eng.feed(b"\x1b]52;c;?\x07");
+    assert!(ev_bel.contains(&GhosttyEvent::ClipboardRead {
+        location: "c".to_owned(),
+    }));
+    let ev_st = eng.feed(b"\x1b]52;p;?\x1b\\");
+    assert!(ev_st.contains(&GhosttyEvent::ClipboardRead {
+        location: "p".to_owned(),
+    }));
+
+    // Base64 reply encoding
+    let reply = eng.encode_clipboard_read_reply("Hello 🦀");
+    assert_eq!(reply, b"\x1b]52;c;SGVsbG8g8J+mgA==\x1b\\");
+
+    // GhosttySession Phase 2 methods & Ghostty::capabilities()
+    let caps = Ghostty::capabilities();
+    assert_eq!(caps["osc133Prompts"], true);
+    assert_eq!(caps["autoLinks"], true);
+    assert_eq!(caps["clipboardRead"], true);
+    assert_eq!(caps["ligatures"], true);
+    assert_eq!(caps["colorEmoji"], true);
+    assert_eq!(caps["kittyGraphics"], true);
+
+    let mut sess = GhosttySession::new(60, 8, 500);
+    assert!(sess.set_custom_theme(r##"{"background":"#0b0f17"}"##.to_owned()));
+    assert!(!sess.set_custom_theme("invalid".to_owned()));
+    sess.write("Visit https://ghostty.org now\r\n".to_owned());
+    assert_eq!(sess.link_at(8, 0).as_deref(), Some("https://ghostty.org"));
+    let img_id = sess.inject_inline_image_rgba(0, 1, 2, 1, 1, 1, vec![255, 0, 0, 255]);
+    assert!(img_id > 0);
+    assert!(sess.kitty_image_count() >= 1);
+    assert_eq!(
+        sess.reply_clipboard_read("ok".to_owned()),
+        b"\x1b]52;c;b2s=\x1b\\"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 14. Optional PTY feature integration check
 // ---------------------------------------------------------------------------
 
 #[cfg(all(feature = "pty", not(target_arch = "wasm32")))]

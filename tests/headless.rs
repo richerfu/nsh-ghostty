@@ -132,17 +132,20 @@ fn ProvideContextFeedHarness(_props: ColsProps) -> impl IntoElement {
                     let Some(api) = term_ref.api::<TerminalApi>() else {
                         return;
                     };
-                    // UTF-8 + split OSC title + BEL + 24-bit color + scrollback + alt-screen roundtrip
-                    api.write(String::new());
-                    api.write("你好".to_owned());
-                    api.write(" \x1b[38;2;255;128;64mRGB\x1b[0m\r\n".to_owned());
+                    // Split UTF-8 mid-codepoint (using nsh-base 0.7 write_bytes) + split OSC title + BEL + 24-bit color + scrollback + alt-screen roundtrip
+                    let utf8 = "你好".as_bytes();
+                    api.write_bytes(b"");
+                    api.write_bytes(&utf8[..2]);
+                    api.write_bytes(&utf8[2..4]);
+                    api.write_bytes(&utf8[4..]);
+                    api.write_bytes(b" \x1b[38;2;255;128;64mRGB\x1b[0m\r\n");
                     for i in 0..12 {
-                        api.write(format!("hist-{i}\r\n"));
+                        api.write_bytes(format!("hist-{i}\r\n").as_bytes());
                     }
-                    api.write("\x1b]0;Bu".to_owned());
-                    api.write("ild\x07".to_owned());
-                    api.write("\x07".to_owned());
-                    api.write("\x1b[?1049hALT_ONLY_CONTENT\x1b[?1049l".to_owned());
+                    api.write_bytes(b"\x1b]0;Bu");
+                    api.write_bytes(b"ild\x07");
+                    api.write_bytes(b"\x07");
+                    api.write_bytes(b"\x1b[?1049hALT_ONLY_CONTENT\x1b[?1049l");
 
                     let full = api.text();
                     let ok = full.contains("你好 RGB")
@@ -583,4 +586,121 @@ fn ghostty_terminal_mobile_scroll_anchoring_and_orientation_reflow() {
     app.press("id:anchor-and-rotate").unwrap();
     app.wait_for("text:Anchored=true/true Rotated=true")
         .unwrap();
+}
+
+#[component]
+fn Phase2FeaturesHarness(_props: ColsProps) -> impl IntoElement {
+    let term_ref = component_ref::<GhosttyTerminal>();
+    let clip_loc = signal(String::new());
+    let clip_reply = signal(String::new());
+    let result = signal(String::new());
+
+    view()
+        .child(
+            view().w(px(720.0)).h(px(260.0)).child(
+                ghostty_terminal()
+                    .component_ref(&term_ref)
+                    .font_family("monospace")
+                    .scrollback(1000)
+                    .renderer(TerminalRendererMode::Canvas)
+                    .ligatures(true)
+                    .auto_detect_links(true)
+                    .clipboard_read(true)
+                    .custom_theme(r##"{"background":"#10141c","foreground":"#eef2ff"}"##)
+                    .post_process_shader("crt")
+                    .flex_1()
+                    .on_clipboard_read(move |loc: &SharedString| clip_loc.set(loc.to_string()))
+                    .on_data(move |d: &SharedString| clip_reply.set(d.to_string())),
+            ),
+        )
+        .child(
+            view()
+                .test_id("phase2-run")
+                .w(px(80.0))
+                .h(px(24.0))
+                .on_press(move || {
+                    let Some(api) = term_ref.api::<GhosttyTerminalApi>() else {
+                        return;
+                    };
+                    // 1. OSC 133 semantic prompts + outputs across scrollback
+                    for i in 0..3 {
+                        api.write(format!(
+                            "\x1b]133;A\x07$ \x1b]133;B\x07cmd-{i}\r\n\x1b]133;C\x07out-{i}-line1\r\nout-{i}-line2\r\n\x1b]133;D;0\x07"
+                        ));
+                        for pad in 0..6 {
+                            api.write(format!("pad-{i}-{pad}\r\n"));
+                        }
+                    }
+                    // Final visible links line (URL + file path)
+                    api.write(
+                        "See https://github.com/richerfu/nsh-ghostty and native/src/engine.rs:42:5\r\n"
+                            .to_owned(),
+                    );
+                    // Trigger OSC 52 clipboard read query and reply
+                    api.write("\x1b]52;c;?\x07".to_owned());
+                    api.reply_clipboard_read("hello-clip".to_owned());
+
+                    // Detect links on visible row containing our URL + file path
+                    let screen = api.screen_text();
+                    let link_row = screen
+                        .lines()
+                        .position(|l| l.contains("https://github.com/richerfu/nsh-ghostty"))
+                        .unwrap_or(0) as u32;
+                    let url_found = api.link_at(8, link_row);
+                    let file_col = screen
+                        .lines()
+                        .nth(link_row as usize)
+                        .and_then(|l| l.find("native/src/engine.rs"))
+                        .unwrap_or(0) as u32;
+                    let file_found = api.link_at(file_col + 2, link_row);
+
+                    // Jump across OSC 133 prompts
+                    let prev_ok = api.jump_to_prev_prompt();
+                    let next_ok = api.jump_to_next_prompt();
+                    api.scroll_to_bottom();
+
+                    // Runtime custom theme patch (valid + invalid)
+                    let theme_ok = api.set_custom_theme(
+                        r##"{"background":"#090d16","palette":{"1":"#ff3366"}}"##.to_owned(),
+                    );
+                    let bad_theme = api.set_custom_theme("{not valid json".to_owned());
+
+                    // GHFR v2 GPU packet carries ligatures & post-process shader
+                    let pkt = api.gpu_packet();
+                    let scene = nsh_ghostty::gpu::decode_packet(&pkt).expect("GHFR v2 decode");
+
+                    result.set(format!(
+                        "Url={} File={} Prompt={prev_ok}/{next_ok} Theme={theme_ok}/{bad_theme} V2={}/{}",
+                        url_found.as_deref() == Some("https://github.com/richerfu/nsh-ghostty"),
+                        file_found.as_deref() == Some("native/src/engine.rs:42:5"),
+                        scene.ligatures,
+                        scene.post_process_wgsl.as_deref() == Some("crt"),
+                    ));
+                }),
+        )
+        .child(text(move || {
+            format!(
+                "{} ClipLoc={} ReplyOk={}",
+                result.get(),
+                clip_loc.get(),
+                clip_reply.get().contains("aGVsbG8tY2xpcA==")
+            )
+        }))
+}
+
+#[test]
+fn ghostty_terminal_phase2_custom_theme_osc133_links_clipboard_read_and_shader() {
+    let config = EngineConfig {
+        viewport: Size::new(px(800.0), px(500.0)),
+        ..EngineConfig::new(Root::new::<Phase2FeaturesHarness>(|| ColsProps {
+            cols: 80,
+        }))
+    };
+    let mut app = Headless::start(config).expect("engine starts");
+    app.wait_for("id:phase2-run").unwrap();
+    app.press("id:phase2-run").unwrap();
+    app.wait_for(
+        "text:Url=true File=true Prompt=true/true Theme=true/false V2=true/true ClipLoc=c ReplyOk=true",
+    )
+    .unwrap();
 }

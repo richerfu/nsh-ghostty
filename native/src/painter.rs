@@ -3,16 +3,41 @@
 //! Draws only visible viewport rows (`O(viewport_rows * cols)`), batching cell
 //! backgrounds (`BgSpan`) and contiguous narrow ASCII/Latin runs (`FrameRun`)
 //! into minimal `CanvasOp`s while placing wide CJK/emoji grapheme clusters at
-//! exact grid columns so terminal alignment never drifts.
+//! exact grid columns, rendering OSC 133 semantic prompt gutter markers, hovered
+//! link underlines, 3-layer Kitty Graphics inline images, cursor shapes, IME
+//! composition overlays, and an interactive scrollbar thumb pill.
+
+use std::{cell::RefCell, collections::HashMap};
 
 use nsh_core::{
     canvas::{CanvasTextAlign, CanvasTextBaseline},
+    geometry::ScaledPixels,
     prelude::*,
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::engine::{FrameCursor, FrameRow, GhosttyCursorStyle, TerminalFrame, UnderlineKind};
+use crate::engine::{
+    FrameCursor, FrameImageData, FrameImagePlacement, FrameRow, GhosttyCursorStyle, ImageLayerKind,
+    SemanticPromptKind, TerminalFrame, UnderlineKind,
+};
 use crate::theme::{Rgb, TerminalTheme};
+
+/// Visual width of the right-edge scrollbar thumb pill in logical points.
+const SCROLLBAR_THUMB_W: f32 = 5.0;
+/// Interactive hit-target width for scrollbar drag scrubbing on the right edge.
+const SCROLLBAR_HIT_W: f32 = 14.0;
+/// Horizontal inset of the visual scrollbar thumb from the right edge.
+const SCROLLBAR_MARGIN_X: f32 = 3.0;
+/// Vertical inset of the scrollbar track from top and bottom edges.
+const SCROLLBAR_MARGIN_Y: f32 = 4.0;
+/// Maximum number of PNG-encoded Kitty image data URIs cached per thread.
+const MAX_CACHED_IMAGE_URIS: usize = 64;
+
+thread_local! {
+    /// Cached `data:image/png;base64,...` URIs keyed by `(image_id, generation)` so
+    /// steady frames never re-encode unchanged Kitty Graphics textures.
+    static IMAGE_URI_CACHE: RefCell<HashMap<(u32, u64), String>> = RefCell::new(HashMap::new());
+}
 
 /// Viewport geometry and font metrics used to paint a [`TerminalFrame`].
 #[derive(Clone, Debug, PartialEq)]
@@ -56,8 +81,60 @@ pub struct PaintOverlay<'a> {
     pub composition: Option<&'a str>,
     /// Whether a blinking cursor is currently in its visible ("on") phase.
     pub cursor_blink_on: bool,
-    /// Resolved terminal color theme for selection and search highlights.
+    /// Resolved terminal color theme for selection, search, and link highlights.
     pub theme: &'a TerminalTheme,
+    /// Optional hovered clickable link span `(row, start_col, end_col)` drawn with an underline.
+    pub hovered_link: Option<(u16, u16, u16)>,
+}
+
+impl<'a> PaintOverlay<'a> {
+    /// Construct a default [`PaintOverlay`] with `theme` (focused, cursor visible, no hover/IME).
+    pub const fn new(theme: &'a TerminalTheme) -> Self {
+        Self {
+            focused: true,
+            composition: None,
+            cursor_blink_on: true,
+            theme,
+            hovered_link: None,
+        }
+    }
+}
+
+/// Compute the interactive right-edge scrollbar track bounds in canvas coordinates
+/// for pointer hit-testing and thumb drag scrubbing.
+pub fn scrollbar_track_rect(metrics: &PaintMetrics) -> Bounds<Points> {
+    let cw = if metrics.cell_width.is_finite() && metrics.cell_width > 0.0 {
+        metrics.cell_width
+    } else {
+        8.0
+    };
+    let lh = if metrics.line_height.is_finite() && metrics.line_height > 0.0 {
+        metrics.line_height
+    } else {
+        18.0
+    };
+    let pad = if metrics.padding.is_finite() && metrics.padding >= 0.0 {
+        metrics.padding
+    } else {
+        0.0
+    };
+    let canvas_w = if metrics.width.is_finite() && metrics.width > 0.0 {
+        metrics.width
+    } else {
+        pad * 2.0 + cw * 80.0
+    };
+    let canvas_h = if metrics.height.is_finite() && metrics.height > 0.0 {
+        metrics.height
+    } else {
+        pad * 2.0 + lh * 24.0
+    };
+    let track_w = SCROLLBAR_HIT_W.min(canvas_w);
+    let track_x = (canvas_w - track_w).max(0.0);
+    let track_h = (canvas_h - SCROLLBAR_MARGIN_Y * 2.0).max(12.0);
+    bounds(
+        point(px(track_x), px(SCROLLBAR_MARGIN_Y)),
+        size(px(track_w), px(track_h)),
+    )
 }
 
 /// Format a CSS `font` shorthand string understood by NSH's `CanvasFont::parse`
@@ -214,6 +291,18 @@ pub fn paint_frame(
     state.set_fill(frame.bg.to_hsla());
     state.fill_rect(0.0, 0.0, canvas_w, canvas_h);
 
+    // 1b. Kitty Graphics images beneath cell backgrounds.
+    if !frame.images.is_empty() {
+        paint_image_layer(
+            &mut state,
+            frame,
+            ImageLayerKind::BelowBackground,
+            pad,
+            cw,
+            lh,
+        );
+    }
+
     // 2. Batched non-default cell background spans.
     for (row_idx, row) in frame.rows_data[..visible_rows].iter().enumerate() {
         if row.bgs.is_empty() {
@@ -234,6 +323,28 @@ pub fn paint_frame(
                 row_y,
                 f32::from(clamped_cols) * cw,
                 lh,
+            );
+        }
+    }
+
+    // 2b. OSC 133 semantic prompt gutter markers on primary prompt rows.
+    let prompt_accent = frame.cursor_color.to_hsla_alpha(0.75);
+    let gutter_bar_w = 2.5_f32;
+    let gutter_bar_x = if pad >= gutter_bar_w + 2.0 {
+        (pad - gutter_bar_w) * 0.5
+    } else {
+        1.0
+    };
+    let gutter_bar_h = (lh * 0.55).clamp(4.0, lh);
+    for (row_idx, row) in frame.rows_data[..visible_rows].iter().enumerate() {
+        if row.semantic_prompt == SemanticPromptKind::Prompt {
+            let row_y = pad + row_idx as f32 * lh;
+            state.set_fill(prompt_accent);
+            state.fill_rect(
+                gutter_bar_x,
+                row_y + (lh - gutter_bar_h) * 0.5,
+                gutter_bar_w,
+                gutter_bar_h,
             );
         }
     }
@@ -282,6 +393,11 @@ pub fn paint_frame(
             f32::from(span_cols) * cw,
             lh,
         );
+    }
+
+    // 4b. Kitty Graphics images above cell backgrounds and beneath text.
+    if !frame.images.is_empty() {
+        paint_image_layer(&mut state, frame, ImageLayerKind::BelowText, pad, cw, lh);
     }
 
     // 5. Batched text runs + text decorations (underline / overline / strikethrough).
@@ -378,8 +494,28 @@ pub fn paint_frame(
         }
     }
 
-    // Restore full opacity before overlays (cursor, IME preedit, scrollbar).
+    // Restore full opacity before overlays (hovered link, images above text, cursor, IME, scrollbar).
     state.set_alpha(1.0);
+
+    // 5b. Hovered clickable link underline.
+    if let Some((hl_row, start_col, end_col)) = overlay.hovered_link
+        && hl_row < frame.rows
+        && start_col < frame.cols
+    {
+        let clamped_end = end_col.min(frame.cols.saturating_sub(1));
+        if clamped_end >= start_col {
+            let x0 = pad + f32::from(start_col) * cw;
+            let w = f32::from(clamped_end - start_col + 1) * cw;
+            let ul_y = pad + f32::from(hl_row) * lh + (lh - 2.0).max(1.0);
+            state.set_fill(overlay.theme.palette[4].to_hsla());
+            state.fill_rect(x0, ul_y, w, 1.25);
+        }
+    }
+
+    // 5c. Kitty Graphics images drawn above terminal text.
+    if !frame.images.is_empty() {
+        paint_image_layer(&mut state, frame, ImageLayerKind::AboveText, pad, cw, lh);
+    }
 
     // 6. Cursor rendering.
     let cursor_hidden = overlay.composition.is_some()
@@ -414,6 +550,191 @@ pub fn paint_frame(
     }
 
     state.finish()
+}
+
+fn paint_image_layer(
+    state: &mut PaintState,
+    frame: &TerminalFrame,
+    layer: ImageLayerKind,
+    pad: f32,
+    cw: f32,
+    lh: f32,
+) {
+    for placement in frame.images.iter().filter(|p| p.layer == layer) {
+        let Some(tex) = frame
+            .image_textures
+            .iter()
+            .find(|t| t.id == placement.image_id && t.generation == placement.image_generation)
+            .or_else(|| {
+                frame
+                    .image_textures
+                    .iter()
+                    .find(|t| t.id == placement.image_id)
+            })
+        else {
+            continue;
+        };
+        let Some(uri) = cached_image_data_uri(tex) else {
+            continue;
+        };
+        let dest = placement_dest_rect(placement, pad, cw, lh);
+        if dest.size.width.0 <= 0.0 || dest.size.height.0 <= 0.0 {
+            continue;
+        }
+        let src_crop = if placement.source_width > 0 && placement.source_height > 0 {
+            Some(bounds(
+                point(
+                    ScaledPixels(placement.source_x as f32),
+                    ScaledPixels(placement.source_y as f32),
+                ),
+                size(
+                    ScaledPixels(placement.source_width as f32),
+                    ScaledPixels(placement.source_height as f32),
+                ),
+            ))
+        } else {
+            None
+        };
+        state.painter = std::mem::take(&mut state.painter).draw_image_part(&uri, src_crop, dest);
+    }
+}
+
+fn placement_dest_rect(
+    placement: &FrameImagePlacement,
+    pad: f32,
+    cw: f32,
+    lh: f32,
+) -> Bounds<Points> {
+    let x = pad + placement.viewport_col as f32 * cw + placement.cell_offset_x as f32;
+    let y = pad + placement.viewport_row as f32 * lh + placement.cell_offset_y as f32;
+    let w = if placement.pixel_width > 0 {
+        placement.pixel_width as f32
+    } else {
+        placement.grid_cols.max(1) as f32 * cw
+    };
+    let h = if placement.pixel_height > 0 {
+        placement.pixel_height as f32
+    } else {
+        placement.grid_rows.max(1) as f32 * lh
+    };
+    bounds(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+fn cached_image_data_uri(tex: &FrameImageData) -> Option<String> {
+    let expected = (tex.width as usize)
+        .checked_mul(tex.height as usize)?
+        .checked_mul(4)?;
+    if tex.width == 0 || tex.height == 0 || tex.rgba.len() < expected {
+        return None;
+    }
+    let key = (tex.id, tex.generation);
+    IMAGE_URI_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(uri) = map.get(&key) {
+            return Some(uri.clone());
+        }
+        let png = encode_stored_png(tex.width, tex.height, &tex.rgba[..expected]);
+        let mut uri = String::with_capacity(22 + (png.len() * 4) / 3 + 4);
+        uri.push_str("data:image/png;base64,");
+        encode_base64_into(&png, &mut uri);
+        if map.len() >= MAX_CACHED_IMAGE_URIS {
+            map.clear();
+        }
+        map.insert(key, uri.clone());
+        Some(uri)
+    })
+}
+
+/// Encode straight RGBA8 pixels into a valid uncompressed (stored-deflate) PNG
+/// with zero external crate dependencies.
+fn encode_stored_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    fn crc32(parts: &[&[u8]]) -> u32 {
+        static TABLE: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(|| {
+            std::array::from_fn(|n| {
+                (0..8).fold(n as u32, |c, _| {
+                    if c & 1 == 1 {
+                        0xedb8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    }
+                })
+            })
+        });
+        !parts.iter().flat_map(|p| p.iter()).fold(!0u32, |c, &b| {
+            TABLE[((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8)
+        })
+    }
+
+    fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&[kind, data]).to_be_bytes());
+    }
+
+    let row_bytes = width as usize * 4;
+    let raw_len = (row_bytes + 1) * height as usize;
+    let mut zlib = Vec::with_capacity(raw_len + raw_len / 0xffff * 5 + 16);
+    zlib.extend_from_slice(&[0x78, 0x01]);
+
+    let (mut adler_a, mut adler_b) = (1u32, 0u32);
+    let mut raw = rgba
+        .chunks_exact(row_bytes)
+        .flat_map(|r| std::iter::once(&0u8).chain(r.iter()));
+    let mut left = raw_len;
+    while left > 0 {
+        let block = left.min(0xffff);
+        left -= block;
+        zlib.push(u8::from(left == 0));
+        zlib.extend_from_slice(&(block as u16).to_le_bytes());
+        zlib.extend_from_slice(&(!(block as u16)).to_le_bytes());
+        for &byte in raw.by_ref().take(block) {
+            zlib.push(byte);
+            adler_a = (adler_a + u32::from(byte)) % 65521;
+            adler_b = (adler_b + adler_a) % 65521;
+        }
+    }
+    zlib.extend_from_slice(&((adler_b << 16) | adler_a).to_be_bytes());
+
+    let mut out = Vec::with_capacity(zlib.len() + 64);
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = [0u8; 13];
+    ihdr[..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8..].copy_from_slice(&[8, 6, 0, 0, 0]);
+    push_chunk(&mut out, b"IHDR", &ihdr);
+    push_chunk(&mut out, b"IDAT", &zlib);
+    push_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn encode_base64_into(bytes: &[u8], out: &mut String) {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (chunks, remainder) = bytes.as_chunks::<3>();
+    for c in chunks {
+        let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match remainder {
+        [b0] => {
+            let n = u32::from(*b0) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [b0, b1] => {
+            let n = (u32::from(*b0) << 16) | (u32::from(*b1) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
 }
 
 #[inline]
@@ -839,10 +1160,7 @@ fn paint_scrollbar_thumb(
     canvas_w: f32,
     canvas_h: f32,
 ) {
-    let thumb_w = 5.0_f32;
-    let margin_x = 3.0_f32;
-    let margin_y = 4.0_f32;
-    let track_h = (canvas_h - margin_y * 2.0).max(12.0);
+    let track_h = (canvas_h - SCROLLBAR_MARGIN_Y * 2.0).max(12.0);
     let total = frame.scrollbar.total.max(1) as f32;
     let len = frame.scrollbar.len.min(frame.scrollbar.total) as f32;
     let thumb_h = (track_h * (len / total)).clamp(20.0, track_h);
@@ -852,8 +1170,8 @@ fn paint_scrollbar_thumb(
         .saturating_sub(frame.scrollbar.len)
         .max(1) as f32;
     let frac = (frame.scrollbar.offset as f32 / max_offset).clamp(0.0, 1.0);
-    let thumb_x = (canvas_w - thumb_w - margin_x).max(0.0);
-    let thumb_y = margin_y + frac * (track_h - thumb_h);
+    let thumb_x = (canvas_w - SCROLLBAR_THUMB_W - SCROLLBAR_MARGIN_X).max(0.0);
+    let thumb_y = SCROLLBAR_MARGIN_Y + frac * (track_h - thumb_h);
 
     state.set_fill(frame.fg.to_hsla_alpha(0.32));
     state.painter = std::mem::take(&mut state.painter)
@@ -861,9 +1179,9 @@ fn paint_scrollbar_thumb(
         .round_rect(
             bounds(
                 point(px(thumb_x), px(thumb_y)),
-                size(px(thumb_w), px(thumb_h)),
+                size(px(SCROLLBAR_THUMB_W), px(thumb_h)),
             ),
-            px(thumb_w * 0.5),
+            px(SCROLLBAR_THUMB_W * 0.5),
         )
         .fill();
 }
@@ -885,6 +1203,7 @@ mod tests {
                     id: [u64::from(r), 1],
                     wrapped: false,
                     selection: None,
+                    semantic_prompt: SemanticPromptKind::None,
                     bgs: Vec::new(),
                     runs: Vec::new(),
                 })
@@ -913,6 +1232,8 @@ mod tests {
                 len: u64::from(rows),
             },
             search_highlights: Vec::new(),
+            images: Vec::new(),
+            image_textures: Vec::new(),
         }
     }
 
@@ -921,12 +1242,7 @@ mod tests {
         let theme = TerminalTheme::default();
         let frame = base_frame(80, 24);
         let metrics = PaintMetrics::default();
-        let overlay = PaintOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        };
+        let overlay = PaintOverlay::new(&theme);
         let drawing = paint_frame(&frame, &metrics, &overlay).finish();
         let fill_rects = drawing
             .ops
@@ -951,6 +1267,7 @@ mod tests {
             id: [0, 2],
             wrapped: false,
             selection: None,
+            semantic_prompt: SemanticPromptKind::None,
             bgs: vec![BgSpan {
                 col: 0,
                 cols: 120,
@@ -973,12 +1290,7 @@ mod tests {
             height: 736.0,
             ..PaintMetrics::default()
         };
-        let overlay = PaintOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        };
+        let overlay = PaintOverlay::new(&theme);
         let drawing = paint_frame(&frame, &metrics, &overlay).finish();
         let fill_rects = drawing
             .ops
@@ -1012,6 +1324,7 @@ mod tests {
             id: [0, 3],
             wrapped: false,
             selection: None,
+            semantic_prompt: SemanticPromptKind::None,
             bgs: Vec::new(),
             runs: vec![FrameRun {
                 col: 1,
@@ -1030,12 +1343,7 @@ mod tests {
             height: 90.0,
             ..PaintMetrics::default()
         };
-        let overlay = PaintOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        };
+        let overlay = PaintOverlay::new(&theme);
         let drawing = paint_frame(&frame, &metrics, &overlay).finish();
         let placed: Vec<(String, f32)> = drawing
             .ops
@@ -1050,8 +1358,6 @@ mod tests {
             })
             .collect();
 
-        // col 1 -> x=15 ("a"), col 2 -> x=25 ("中", 2 cols), col 4 -> x=45 ("b"),
-        // col 5 -> x=55 ("🚀", 2 cols), col 7 -> x=75 ("c")
         assert_eq!(
             placed,
             vec![
@@ -1080,6 +1386,7 @@ mod tests {
             id: [0, 10],
             wrapped: false,
             selection: None,
+            semantic_prompt: SemanticPromptKind::None,
             bgs: Vec::new(),
             runs: vec![
                 mk_run(
@@ -1146,36 +1453,27 @@ mod tests {
         });
 
         let metrics = PaintMetrics::default();
-        let overlay = PaintOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        };
+        let overlay = PaintOverlay::new(&theme);
         let drawing = paint_frame(&frame, &metrics, &overlay).finish();
 
-        // Invisible run ("hid") must not emit FillText.
         assert!(
             !drawing
                 .ops
                 .iter()
                 .any(|op| matches!(op, CanvasOp::FillText { text, .. } if &**text == "hid"))
         );
-        // Curly underline uses smooth QuadTo path ops.
         assert!(
             drawing
                 .ops
                 .iter()
                 .any(|op| matches!(op, CanvasOp::Path(PathOp::QuadTo(_))))
         );
-        // Dotted & dashed underlines emit non-empty LineDash ops.
         let dash_ops = drawing
             .ops
             .iter()
             .filter(|op| matches!(op, CanvasOp::LineDash(segs) if !segs.is_empty()))
             .count();
         assert_eq!(dash_ops, 2, "dotted and dashed underlines");
-        // Faint run transitions alpha to 0.55 and restores to 1.0.
         assert!(drawing.ops.iter().any(
             |op| matches!(op, CanvasOp::GlobalAlpha(Num::Const(a)) if (*a - 0.55).abs() < 0.01)
         ));
@@ -1189,12 +1487,12 @@ mod tests {
         let theme = TerminalTheme::default();
         let metrics = PaintMetrics::default();
 
-        // Focused block cursor over "X" redraws inverted glyph.
         let mut frame = base_frame(20, 4);
         frame.rows_data[0] = Arc::new(FrameRow {
             id: [0, 1],
             wrapped: false,
             selection: None,
+            semantic_prompt: SemanticPromptKind::None,
             bgs: Vec::new(),
             runs: vec![FrameRun {
                 col: 0,
@@ -1214,17 +1512,7 @@ mod tests {
             at_wide_tail: false,
         };
 
-        let block_drawing = paint_frame(
-            &frame,
-            &metrics,
-            &PaintOverlay {
-                focused: true,
-                composition: None,
-                cursor_blink_on: true,
-                theme: &theme,
-            },
-        )
-        .finish();
+        let block_drawing = paint_frame(&frame, &metrics, &PaintOverlay::new(&theme)).finish();
         assert!(
             block_drawing
                 .ops
@@ -1233,7 +1521,6 @@ mod tests {
             "block cursor should redraw covered character 'Y'"
         );
 
-        // Unfocused terminal always draws Hollow stroke_rect.
         let unfocused_drawing = paint_frame(
             &frame,
             &metrics,
@@ -1242,6 +1529,7 @@ mod tests {
                 composition: None,
                 cursor_blink_on: false,
                 theme: &theme,
+                hovered_link: None,
             },
         )
         .finish();
@@ -1252,7 +1540,6 @@ mod tests {
                 .any(|op| matches!(op, CanvasOp::StrokeRect(_)))
         );
 
-        // Blinking off hides cursor when focused.
         let blink_off = paint_frame(
             &frame,
             &metrics,
@@ -1261,6 +1548,7 @@ mod tests {
                 composition: None,
                 cursor_blink_on: false,
                 theme: &theme,
+                hovered_link: None,
             },
         )
         .finish();
@@ -1271,7 +1559,6 @@ mod tests {
                 .any(|op| matches!(op, CanvasOp::FillText { text, .. } if &**text == "Y"))
         );
 
-        // Active IME composition hides cursor and paints preedit text + box + underline.
         let ime_drawing = paint_frame(
             &frame,
             &metrics,
@@ -1280,6 +1567,7 @@ mod tests {
                 composition: Some("你好"),
                 cursor_blink_on: true,
                 theme: &theme,
+                hovered_link: None,
             },
         )
         .finish();
@@ -1305,6 +1593,7 @@ mod tests {
             id: [2, 1],
             wrapped: false,
             selection: Some((2, 8)),
+            semantic_prompt: SemanticPromptKind::None,
             bgs: Vec::new(),
             runs: Vec::new(),
         });
@@ -1329,22 +1618,15 @@ mod tests {
         };
 
         let metrics = PaintMetrics::default();
-        let overlay = PaintOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        };
+        let overlay = PaintOverlay::new(&theme);
         let drawing = paint_frame(&frame, &metrics, &overlay).finish();
 
-        // 1 bg + 2 search highlights + 1 selection = 4 FillRects.
         let fill_rects = drawing
             .ops
             .iter()
             .filter(|op| matches!(op, CanvasOp::FillRect(_)))
             .count();
         assert_eq!(fill_rects, 4);
-        // Scrollbar thumb pill emits RoundRect path.
         assert!(
             drawing
                 .ops
@@ -1352,7 +1634,10 @@ mod tests {
                 .any(|op| matches!(op, CanvasOp::Path(PathOp::RoundRect(_, _))))
         );
 
-        // At bottom, scrollbar thumb is omitted.
+        let track = scrollbar_track_rect(&metrics);
+        assert!(track.origin.x.0 >= metrics.width - SCROLLBAR_HIT_W - 0.1);
+        assert!(track.size.height.0 > 0.0);
+
         frame.scrollbar.offset = 90;
         let at_bottom = paint_frame(&frame, &metrics, &overlay).finish();
         assert!(
@@ -1361,5 +1646,116 @@ mod tests {
                 .iter()
                 .any(|op| matches!(op, CanvasOp::Path(PathOp::RoundRect(_, _))))
         );
+    }
+
+    #[test]
+    fn osc133_prompt_marker_hovered_link_and_kitty_images_render_in_order() {
+        let theme = TerminalTheme::default();
+        let mut frame = base_frame(40, 8);
+        frame.rows_data[1] = Arc::new(FrameRow {
+            id: [1, 1],
+            wrapped: false,
+            selection: None,
+            semantic_prompt: SemanticPromptKind::Prompt,
+            bgs: Vec::new(),
+            runs: vec![FrameRun {
+                col: 0,
+                cols: 20,
+                text: "https://example.com/".to_owned(),
+                attrs: CellAttrs::default(),
+                has_wide: false,
+            }],
+        });
+
+        let rgba: Arc<[u8]> = Arc::from(vec![
+            255, 0, 128, 255, 0, 255, 64, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ]);
+        frame.image_textures.push(FrameImageData {
+            id: 7,
+            generation: 1,
+            width: 2,
+            height: 2,
+            rgba,
+        });
+        frame.images = vec![
+            FrameImagePlacement {
+                image_id: 7,
+                image_generation: 1,
+                placement_id: 1,
+                layer: ImageLayerKind::BelowBackground,
+                z: -1_073_741_824,
+                viewport_col: 0,
+                viewport_row: 0,
+                grid_cols: 4,
+                grid_rows: 2,
+                cell_offset_x: 0,
+                cell_offset_y: 0,
+                pixel_width: 0,
+                pixel_height: 0,
+                source_x: 0,
+                source_y: 0,
+                source_width: 0,
+                source_height: 0,
+            },
+            FrameImagePlacement {
+                image_id: 7,
+                image_generation: 1,
+                placement_id: 2,
+                layer: ImageLayerKind::AboveText,
+                z: 1,
+                viewport_col: 5,
+                viewport_row: 2,
+                grid_cols: 4,
+                grid_rows: 2,
+                cell_offset_x: 0,
+                cell_offset_y: 0,
+                pixel_width: 32,
+                pixel_height: 32,
+                source_x: 0,
+                source_y: 0,
+                source_width: 2,
+                source_height: 2,
+            },
+        ];
+
+        let metrics = PaintMetrics::default();
+        let overlay = PaintOverlay {
+            hovered_link: Some((1, 0, 19)),
+            ..PaintOverlay::new(&theme)
+        };
+        let drawing = paint_frame(&frame, &metrics, &overlay).finish();
+
+        // 1 viewport bg + 1 OSC 133 prompt gutter marker + 1 hovered link underline = 3 FillRects.
+        let fill_rects = drawing
+            .ops
+            .iter()
+            .filter(|op| matches!(op, CanvasOp::FillRect(_)))
+            .count();
+        assert_eq!(fill_rects, 3);
+
+        // Verify BelowBackground image appears before FillText and AboveText image appears after FillText.
+        let img_indices: Vec<usize> = drawing
+            .ops
+            .iter()
+            .enumerate()
+            .filter_map(|(i, op)| match op {
+                CanvasOp::DrawImage { image, .. } => {
+                    assert!(image.uri.starts_with("data:image/png;base64,"));
+                    Some(i)
+                }
+                _ => None,
+            })
+            .collect();
+        let text_idx = drawing
+            .ops
+            .iter()
+            .position(|op| matches!(op, CanvasOp::FillText { .. }))
+            .expect("text op present");
+        assert_eq!(img_indices.len(), 2);
+        assert!(
+            img_indices[0] < text_idx,
+            "BelowBackground draws before text"
+        );
+        assert!(img_indices[1] > text_idx, "AboveText draws after text");
     }
 }

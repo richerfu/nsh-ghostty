@@ -8,7 +8,8 @@ use std::time::Instant;
 use nsh_core::canvas::CanvasOp;
 use nsh_ghostty::gpu::{GpuMetrics, GpuOverlay, build_gpu_scene, decode_packet, encode_packet};
 use nsh_ghostty::{
-    GhosttyEngine, PaintMetrics, PaintOverlay, TerminalTheme, TerminalThemeName, paint_frame,
+    GhosttyEngine, ImageLayerKind, PaintMetrics, PaintOverlay, TerminalTheme, TerminalThemeName,
+    paint_frame,
 };
 
 fn build_2mib_ansi_payload() -> Vec<u8> {
@@ -85,6 +86,7 @@ fn perf_steady_state_120x40_incremental_frame_and_paint_cache() {
         composition: None,
         cursor_blink_on: false,
         theme: &theme,
+        hovered_link: None,
     };
 
     // Full redraw baseline
@@ -193,10 +195,8 @@ fn perf_120hz_sustained_240_frames_pipeline() {
             &frame,
             &gpu_metrics,
             &GpuOverlay {
-                focused: true,
-                composition: None,
                 cursor_blink_on: i % 2 == 0,
-                theme: &theme,
+                ..GpuOverlay::new(&theme)
             },
         );
         let pkt = encode_packet(&scene);
@@ -209,10 +209,8 @@ fn perf_120hz_sustained_240_frames_pipeline() {
             &frame,
             &paint_metrics,
             &PaintOverlay {
-                focused: true,
-                composition: None,
                 cursor_blink_on: i % 2 == 0,
-                theme: &theme,
+                ..PaintOverlay::new(&theme)
             },
         )
         .finish();
@@ -302,16 +300,114 @@ fn perf_10k_scrollback_search_snapshot_and_ultra_long_line() {
 }
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+static METAL_PERF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn perf_120hz_ligatures_color_emoji_and_kitty_graphics() {
+    let theme = TerminalTheme::from_name(TerminalThemeName::TokyoNight, true);
+    let mut eng = GhosttyEngine::new(80, 24, 2_000, theme.clone());
+    for i in 0..22 {
+        eng.feed(
+            format!(
+                "\x1b[38;2;120;200;255mfn_{i:02}\x1b[0m() -> Result => x != y === z 🎨🚀🔥\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    // Inject a 32x32 RGBA Kitty Graphics inline image
+    let mut img = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32u8 {
+        for x in 0..32u8 {
+            img.extend_from_slice(&[x.saturating_mul(8), y.saturating_mul(8), 200, 255]);
+        }
+    }
+    eng.inject_inline_image_rgba_layered(60, 2, 10, 4, 32, 32, img, ImageLayerKind::AboveText, 1);
+
+    let metrics = GpuMetrics {
+        cell_width: 8.0,
+        line_height: 18.0,
+        font_family: "monospace".to_owned(),
+        font_size: 13.0,
+        padding: 8.0,
+        width: 656.0,
+        height: 448.0,
+    };
+
+    let mut cpu_samples = Vec::with_capacity(120);
+    for i in 0..120u32 {
+        let t0 = Instant::now();
+        eng.feed(format!("\x1b[1;1H\x1b[32mtick {i:03} -> => != 🎨🚀\x1b[0m").as_bytes());
+        let frame = eng.frame();
+        let scene = build_gpu_scene(&frame, &metrics, &GpuOverlay::new(&theme));
+        let pkt = encode_packet(&scene);
+        let _ = decode_packet(&pkt).expect("valid GHFR v2 packet");
+        cpu_samples.push(t0.elapsed().as_micros());
+    }
+    let cpu_avg = cpu_samples.iter().sum::<u128>() / cpu_samples.len() as u128;
+    let cpu_p95 = percentile_us(&mut cpu_samples, 95);
+    println!(
+        "[perf] 120Hz Ligatures+Emoji+KittyImg CPU (120 frames): avg={cpu_avg} us, p95={cpu_p95} us | budget=8333 us"
+    );
+    assert!(
+        cpu_p95 < 8_333,
+        "120Hz ligatures+emoji+kitty CPU p95 exceeded 8.33ms budget: {cpu_p95} us"
+    );
+
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    {
+        use nsh_ghostty::gpu::WgpuTerminalRenderer;
+        let _gpu_guard = METAL_PERF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let mut renderer =
+            WgpuTerminalRenderer::new_headless().expect("headless wgpu renderer initializes");
+
+        // Warm up glyph atlas, shaper LRU cache, and Kitty image texture cache
+        let warm_scene = build_gpu_scene(&eng.frame(), &metrics, &GpuOverlay::new(&theme));
+        let warm = renderer
+            .render_to_rgba(&warm_scene, 1.0)
+            .expect("warmup GPU render succeeds");
+
+        let mut gpu_samples = Vec::with_capacity(60);
+        let mut last_calls = 0u32;
+        for i in 0..60u32 {
+            eng.feed(format!("\x1b[1;1H\x1b[32mGPU {i:03} -> => != 🎨🚀\x1b[0m").as_bytes());
+            let scene = build_gpu_scene(&eng.frame(), &metrics, &GpuOverlay::new(&theme));
+            let out = renderer
+                .render_to_rgba(&scene, 1.0)
+                .expect("GPU frame render succeeds");
+            last_calls = out.draw_calls;
+            gpu_samples.push(out.gpu_time_us as u128);
+        }
+        let gpu_avg = gpu_samples.iter().sum::<u128>() / gpu_samples.len() as u128;
+        let gpu_p95 = percentile_us(&mut gpu_samples, 95);
+        println!(
+            "[perf] Real GPU Ligatures+Emoji+KittyImg ({} / {}) x60 frames: avg={gpu_avg} us, p95={gpu_p95} us | draw_calls={last_calls}",
+            warm.backend_name, warm.adapter_name
+        );
+        assert!(
+            gpu_p95 < 16_667,
+            "GPU ligatures+emoji+kitty p95 exceeded ceiling: {gpu_p95} us"
+        );
+    }
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[test]
 fn perf_real_metal_wgpu_120hz_frame_pacing() {
     use nsh_ghostty::gpu::WgpuTerminalRenderer;
+    let _gpu_guard = METAL_PERF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let mut renderer =
         WgpuTerminalRenderer::new_headless().expect("headless wgpu renderer initializes");
     let theme = TerminalTheme::from_name(TerminalThemeName::TokyoNight, true);
     let mut eng = GhosttyEngine::new(80, 24, 2_000, theme.clone());
     for i in 0..24 {
-        eng.feed(format!("\x1b[38;2;120;200;255mrow {i:02}\x1b[0m: gpu instanced text \x1b[4:3mcurly\x1b[0m\r\n").as_bytes());
+        eng.feed(
+            format!(
+                "\x1b[38;2;120;200;255mrow {i:02}\x1b[0m: gpu instanced text \x1b[4:3mcurly\x1b[0m\r\n"
+            )
+            .as_bytes(),
+        );
     }
 
     let metrics = GpuMetrics {
@@ -325,16 +421,7 @@ fn perf_real_metal_wgpu_120hz_frame_pacing() {
     };
 
     // Warm up pipeline & glyph atlas
-    let warm_scene = build_gpu_scene(
-        &eng.frame(),
-        &metrics,
-        &GpuOverlay {
-            focused: true,
-            composition: None,
-            cursor_blink_on: true,
-            theme: &theme,
-        },
-    );
+    let warm_scene = build_gpu_scene(&eng.frame(), &metrics, &GpuOverlay::new(&theme));
     let warm = renderer
         .render_to_rgba(&warm_scene, 1.0)
         .expect("warmup GPU render succeeds");
@@ -349,16 +436,7 @@ fn perf_real_metal_wgpu_120hz_frame_pacing() {
 
     for i in 0..60u32 {
         eng.feed(format!("\x1b[1;1H\x1b[32mGPU frame {i:03}/60\x1b[0m").as_bytes());
-        let scene = build_gpu_scene(
-            &eng.frame(),
-            &metrics,
-            &GpuOverlay {
-                focused: true,
-                composition: None,
-                cursor_blink_on: true,
-                theme: &theme,
-            },
-        );
+        let scene = build_gpu_scene(&eng.frame(), &metrics, &GpuOverlay::new(&theme));
         let out = renderer
             .render_to_rgba(&scene, 1.0)
             .expect("GPU frame render succeeds");

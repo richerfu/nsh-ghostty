@@ -5,7 +5,8 @@ name = "nsh-ghostty"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/southorange/nsh-ghostty"
+repository = "https://github.com/richerfu/nsh-ghostty"
+readme = "README.md"
 description = "Ghostty (libghostty-vt) native terminal engine and component for Native Shell (NSH)"
 keywords = ["nshm", "nsh", "ghostty", "terminal", "libghostty"]
 categories = ["gui", "command-line-interface"]
@@ -13,7 +14,10 @@ include = [
     "/Cargo.toml",
     "/nsh.json",
     "/README.md",
+    "/README.zh-CN.md",
     "/LICENSE",
+    "/NOTICE",
+    "/THIRD_PARTY_LICENSES.md",
     "/docs/**/*.md",
     "/src/**/*.ts",
     "/src/**/*.tsx",
@@ -34,15 +38,19 @@ gpu = [
     "dep:raw-window-handle",
 ]
 pty = ["dep:portable-pty"]
+libghostty-cross = ["dep:ghostty-vt"]
 
 [dependencies]
-nsh-core = "0.6"
-nsh-base = { version = "0.6", default-features = false, features = ["term"] }
+nsh-core = "0.7"
+nsh-base = { version = "0.7", default-features = false, features = ["term"] }
 serde_json = "1"
 unicode-width = "0.2"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))'.dependencies]
-ghostty-vt = "0.9.0" # resolves to 0.9.0+ghostty-vt.1.0.1 (official libghostty-vt 1.0.1)
+ghostty-vt = { version = "0.9.0", features = ["kitty-graphics", "png"] } # resolves to 0.9.0+ghostty-vt.1.0.1 (official libghostty-vt 1.0.1)
+
+[target.'cfg(any(target_env = "ohos", target_os = "android"))'.dependencies]
+ghostty-vt = { version = "0.9.0", features = ["kitty-graphics", "png"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 portable-pty = { version = "0.9", optional = true }
@@ -54,9 +62,9 @@ fontdb = { version = "0.24", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 [dev-dependencies]
-nsh-core = { version = "0.6", features = ["declarations"] }
-nsh-engine = { version = "0.6", default-features = false }
-nsh-testing = { version = "0.6", default-features = false }
+nsh-core = { version = "0.7", features = ["declarations"] }
+nsh-engine = { version = "0.7", default-features = false }
+nsh-testing = { version = "0.7", default-features = false }
 
 [profile.dev]
 opt-level = 2

@@ -61,9 +61,12 @@ impl Rgb {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
     }
 
-    /// Parse a `#rgb`, `#rrggbb`, `rgb:r/g/b`, or CSS color string into an `Rgb`.
+    /// Parse a `#rgb`, `#rrggbb`, `rgb:r/g/b`, CSS, or X11 named color string into an `Rgb`.
     pub fn parse(input: &str) -> Option<Self> {
         let s = input.trim();
+        if s.is_empty() {
+            return None;
+        }
         if let Some(rest) = s.strip_prefix("rgb:") {
             let mut parts = rest.split('/');
             let r = parse_x11_channel(parts.next()?)?;
@@ -74,14 +77,76 @@ impl Rgb {
             }
             return Some(Self(r, g, b));
         }
-        let color = nsh_core::Color::parse(s)?;
-        let rgba = nsh_core::Rgba::from(color);
-        Some(Self(
-            (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-            (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-            (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-        ))
+        if let Some(color) = nsh_core::Color::parse(s) {
+            let rgba = nsh_core::Rgba::from(color);
+            return Some(Self(
+                (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ));
+        }
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            all(
+                any(target_env = "ohos", target_os = "android"),
+                not(feature = "libghostty-cross")
+            )
+        )))]
+        if let Ok(vt_rgb) = ghostty_vt::style::RgbColor::parse(s) {
+            return Some(Self(vt_rgb.r, vt_rgb.g, vt_rgb.b));
+        }
+        parse_named_color_fallback(s)
     }
+}
+
+fn parse_named_color_fallback(name: &str) -> Option<Rgb> {
+    let key: String = name
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let hex = match key.as_str() {
+        "black" => 0x000000,
+        "white" => 0xffffff,
+        "red" => 0xff0000,
+        "green" => 0x008000,
+        "lime" => 0x00ff00,
+        "blue" => 0x0000ff,
+        "yellow" => 0xffff00,
+        "cyan" | "aqua" => 0x00ffff,
+        "magenta" | "fuchsia" => 0xff00ff,
+        "silver" => 0xc0c0c0,
+        "gray" | "grey" => 0x808080,
+        "darkgray" | "darkgrey" => 0xa9a9a9,
+        "lightgray" | "lightgrey" => 0xd3d3d3,
+        "maroon" => 0x800000,
+        "olive" => 0x808000,
+        "purple" => 0x800080,
+        "teal" => 0x008080,
+        "navy" => 0x000080,
+        "orange" => 0xffa500,
+        "orangered" => 0xff4500,
+        "tomato" => 0xff6347,
+        "coral" => 0xff7f50,
+        "crimson" => 0xdc143c,
+        "salmon" => 0xfa8072,
+        "pink" => 0xffc0cb,
+        "hotpink" => 0xff69b4,
+        "gold" => 0xffd700,
+        "khaki" => 0xf0e68c,
+        "indigo" => 0x4b0082,
+        "violet" => 0xee82ee,
+        "rebeccapurple" => 0x663399,
+        "turquoise" => 0x40e0d0,
+        "skyblue" => 0x87ceeb,
+        "steelblue" => 0x4682b4,
+        "cornflowerblue" => 0x6495ed,
+        "dodgerblue" => 0x1e90ff,
+        "slategray" | "slategrey" => 0x708090,
+        "darkslategray" | "darkslategrey" => 0x2f4f4f,
+        _ => return None,
+    };
+    Some(Rgb::from_hex_u32(hex))
 }
 
 fn parse_x11_channel(hex: &str) -> Option<u8> {
@@ -355,6 +420,170 @@ impl TerminalTheme {
             palette: build_palette_256(&ansi16),
         }
     }
+
+    /// Apply a parsed [`CustomThemePatch`] on top of this theme, returning a new theme.
+    pub fn apply_patch(&self, patch: &CustomThemePatch) -> Self {
+        let mut out = self.clone();
+        if let Some(fg) = patch.foreground {
+            out.foreground = fg;
+        }
+        if let Some(bg) = patch.background {
+            out.background = bg;
+        }
+        if let Some(cursor) = patch.cursor {
+            out.cursor = cursor;
+        }
+        if let Some(sel_bg) = patch.selection_bg {
+            out.selection_bg = sel_bg;
+        }
+        if let Some(sel_fg) = patch.selection_fg {
+            out.selection_fg = sel_fg;
+        }
+        if let Some(sm_bg) = patch.search_match_bg {
+            out.search_match_bg = sm_bg;
+        }
+        if let Some(sa_bg) = patch.search_active_bg {
+            out.search_active_bg = sa_bg;
+        }
+        for &(idx, color) in &patch.palette {
+            out.palette[idx as usize] = color;
+        }
+        out
+    }
+
+    /// Parse a custom runtime theme JSON patch and overlay it onto this theme.
+    ///
+    /// Supported keys: `background`, `foreground`, `cursor`, `selectionBackground`,
+    /// `selectionForeground` (string or `null`), `searchMatchBackground`,
+    /// `searchActiveBackground`, and `palette` (array of color strings or object
+    /// mapping `"0"`..`"255"` to color strings). Colors accept `#RGB`, `#RRGGBB`,
+    /// `rgb:r/g/b`, CSS colors, and X11 color names.
+    pub fn apply_custom_json(&self, json: &str) -> Result<Self, String> {
+        let patch = CustomThemePatch::from_json(json)?;
+        Ok(self.apply_patch(&patch))
+    }
+}
+
+/// Partial runtime theme override parsed from JSON.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomThemePatch {
+    /// Override for default text foreground color.
+    pub foreground: Option<Rgb>,
+    /// Override for default terminal background color.
+    pub background: Option<Rgb>,
+    /// Override for default cursor color.
+    pub cursor: Option<Rgb>,
+    /// Override for selection highlight fill color.
+    pub selection_bg: Option<Rgb>,
+    /// Override for selection foreground (`Some(None)` explicitly clears it).
+    pub selection_fg: Option<Option<Rgb>>,
+    /// Override for non-active search match background color.
+    pub search_match_bg: Option<Rgb>,
+    /// Override for active search match background color.
+    pub search_active_bg: Option<Rgb>,
+    /// Sparse list of `(palette_index, color)` overrides in `0..=255`.
+    pub palette: Vec<(u8, Rgb)>,
+}
+
+impl CustomThemePatch {
+    /// Parse a JSON object describing partial terminal theme overrides.
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("invalid theme JSON: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "custom theme JSON must be an object".to_owned())?;
+
+        let mut patch = Self::default();
+
+        if let Some(v) = obj.get("foreground") {
+            patch.foreground = Some(parse_json_color("foreground", v)?);
+        }
+        if let Some(v) = obj.get("background") {
+            patch.background = Some(parse_json_color("background", v)?);
+        }
+        if let Some(v) = obj.get("cursor") {
+            patch.cursor = Some(parse_json_color("cursor", v)?);
+        }
+        if let Some(v) = obj
+            .get("selectionBackground")
+            .or_else(|| obj.get("selection_bg"))
+            .or_else(|| obj.get("selectionBg"))
+        {
+            patch.selection_bg = Some(parse_json_color("selectionBackground", v)?);
+        }
+        if let Some(v) = obj
+            .get("selectionForeground")
+            .or_else(|| obj.get("selection_fg"))
+            .or_else(|| obj.get("selectionFg"))
+        {
+            if v.is_null() {
+                patch.selection_fg = Some(None);
+            } else {
+                patch.selection_fg = Some(Some(parse_json_color("selectionForeground", v)?));
+            }
+        }
+        if let Some(v) = obj
+            .get("searchMatchBackground")
+            .or_else(|| obj.get("search_match_bg"))
+        {
+            patch.search_match_bg = Some(parse_json_color("searchMatchBackground", v)?);
+        }
+        if let Some(v) = obj
+            .get("searchActiveBackground")
+            .or_else(|| obj.get("search_active_bg"))
+        {
+            patch.search_active_bg = Some(parse_json_color("searchActiveBackground", v)?);
+        }
+        if let Some(pal) = obj.get("palette") {
+            match pal {
+                serde_json::Value::Array(items) => {
+                    if items.len() > 256 {
+                        return Err(format!(
+                            "palette array has {} entries; maximum is 256",
+                            items.len()
+                        ));
+                    }
+                    for (idx, item) in items.iter().enumerate() {
+                        if item.is_null() {
+                            continue;
+                        }
+                        let color = parse_json_color(&format!("palette[{idx}]"), item)?;
+                        patch.palette.push((idx as u8, color));
+                    }
+                }
+                serde_json::Value::Object(map) => {
+                    for (k, item) in map {
+                        let idx: u8 = k
+                            .trim()
+                            .parse::<u16>()
+                            .ok()
+                            .and_then(|n| u8::try_from(n).ok())
+                            .ok_or_else(|| {
+                                format!("invalid palette index {k:?}: expected integer 0..=255")
+                            })?;
+                        let color = parse_json_color(&format!("palette.{k}"), item)?;
+                        patch.palette.push((idx, color));
+                    }
+                }
+                _ => {
+                    return Err(
+                        "palette must be an array of color strings or an object mapping index -> color"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+
+        Ok(patch)
+    }
+}
+
+fn parse_json_color(field: &str, value: &serde_json::Value) -> Result<Rgb, String> {
+    let raw = value
+        .as_str()
+        .ok_or_else(|| format!("theme field `{field}` must be a color string"))?;
+    Rgb::parse(raw).ok_or_else(|| format!("invalid color {raw:?} for theme field `{field}`"))
 }
 
 /// Expand 16 ANSI colors into a standard 256-entry xterm color palette.
@@ -441,5 +670,52 @@ mod tests {
         assert_eq!(theme.palette[231], Rgb(255, 255, 255));
         assert_eq!(theme.palette[232], Rgb(8, 8, 8));
         assert_eq!(theme.palette[255], Rgb(238, 238, 238));
+    }
+
+    #[test]
+    fn custom_theme_json_applies_object_and_array_palettes_and_x11_names() {
+        let base = TerminalTheme::from_name(TerminalThemeName::GhosttyDark, true);
+        let patched = base
+            .apply_custom_json(
+                r##"{
+                    "background": "#101218",
+                    "foreground": "rebeccapurple",
+                    "cursor": "rgb:ff/80/00",
+                    "selectionBackground": "#223344",
+                    "selectionForeground": "#ffffff",
+                    "searchMatchBackground": "tomato",
+                    "searchActiveBackground": "#0f0",
+                    "palette": { "0": "#111111", "15": "cornflowerblue" }
+                }"##,
+            )
+            .expect("valid custom theme json");
+        assert_eq!(patched.background, Rgb(0x10, 0x12, 0x18));
+        assert_eq!(patched.foreground, Rgb(0x66, 0x33, 0x99));
+        assert_eq!(patched.cursor, Rgb(0xff, 0x80, 0x00));
+        assert_eq!(patched.selection_bg, Rgb(0x22, 0x33, 0x44));
+        assert_eq!(patched.selection_fg, Some(Rgb(0xff, 0xff, 0xff)));
+        assert_eq!(patched.search_match_bg, Rgb(0xff, 0x63, 0x47));
+        assert_eq!(patched.search_active_bg, Rgb(0x00, 0xff, 0x00));
+        assert_eq!(patched.palette[0], Rgb(0x11, 0x11, 0x11));
+        assert_eq!(patched.palette[15], Rgb(0x64, 0x95, 0xed));
+
+        let arr = patched
+            .apply_custom_json(
+                r##"{ "selectionForeground": null, "palette": ["#010203", "#040506"] }"##,
+            )
+            .expect("array palette");
+        assert_eq!(arr.selection_fg, None);
+        assert_eq!(arr.palette[0], Rgb(0x01, 0x02, 0x03));
+        assert_eq!(arr.palette[1], Rgb(0x04, 0x05, 0x06));
+
+        assert!(base.apply_custom_json("not json").is_err());
+        assert!(
+            base.apply_custom_json(r#"{"background": "not-a-color"}"#)
+                .is_err()
+        );
+        assert!(
+            base.apply_custom_json(r##"{"palette": {"256": "#ffffff"}}"##)
+                .is_err()
+        );
     }
 }

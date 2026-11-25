@@ -19,8 +19,8 @@ use nsh_core::{
 
 use crate::{
     engine::{
-        GhosttyCursorStyle, GhosttyEngine, GhosttyEvent, OptionAsAltMode, ScrollbarInfo,
-        TerminalFrame,
+        DetectedLink, GhosttyCursorStyle, GhosttyEngine, GhosttyEvent, OptionAsAltMode,
+        ScrollbarInfo, TerminalFrame,
     },
     gpu::{
         packet::encode_packet,
@@ -32,7 +32,7 @@ use crate::{
         scene::{GpuMetrics, GpuOverlay, GpuScene, TerminalRendererMode, build_gpu_scene},
     },
     input::{SinkText, TermMouseButton, should_handle_in_key_down},
-    painter::{PaintMetrics, PaintOverlay, format_font_css, paint_frame},
+    painter::{PaintMetrics, PaintOverlay, format_font_css, paint_frame, scrollbar_track_rect},
     theme::{TerminalTheme, TerminalThemeName},
 };
 
@@ -82,6 +82,19 @@ pub struct GhosttyTerminalProps {
     pub padding: Prop<Points>,
     /// Accessible label announced by screen readers for the terminal surface.
     pub accessibility_label: Prop<Option<SharedString>>,
+    /// Whether OpenType programming ligatures (`->`, `=>`, `!=`, `===`) are shaped in GPU mode (default `true`).
+    #[prop(default = true)]
+    pub ligatures: Prop<bool>,
+    /// Optional JSON runtime theme patch overriding foreground, background, cursor, or ANSI palette entries.
+    pub custom_theme: Prop<Option<SharedString>>,
+    /// Whether URLs and source file paths (`https://...`, `path/file.rs:42:5`) are auto-detected on hover and Cmd/Ctrl+click (default `true`).
+    #[prop(default = true)]
+    pub auto_detect_links: Prop<bool>,
+    /// Whether programs may query the host clipboard via OSC 52 `?` requests (default `false`).
+    #[prop(default = false)]
+    pub clipboard_read: Prop<bool>,
+    /// Optional custom WGSL post-process fragment shader defining `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>`.
+    pub post_process_shader: Prop<Option<SharedString>>,
 }
 
 /// Events emitted by [`GhosttyTerminal`].
@@ -104,6 +117,9 @@ pub enum GhosttyTerminalEvent {
     /// The program requested a clipboard write via OSC 52 / OSC 5522.
     #[args(text)]
     ClipboardWrite(SharedString),
+    /// The program requested a clipboard read via OSC 52 `?` query (respond with `replyClipboardRead`).
+    #[args(location)]
+    ClipboardRead(SharedString),
     /// The program emitted a desktop notification via OSC 9 or OSC 777.
     #[args(title, body)]
     Notification(SharedString, SharedString),
@@ -113,9 +129,12 @@ pub enum GhosttyTerminalEvent {
     /// The user changed or cleared the active text selection.
     #[args(text)]
     SelectionChange(SharedString),
-    /// The user Cmd/Ctrl-clicked an OSC 8 hyperlink.
+    /// The user Cmd/Ctrl-clicked an OSC 8 hyperlink or auto-detected URL/file path.
     #[args(url)]
     HyperlinkClick(SharedString),
+    /// The user invoked the context menu (right-click) at logical coordinates `(x, y)` with the current selection text.
+    #[args(x, y, selection)]
+    ContextMenu(f32, f32, SharedString),
 }
 
 /// Imperative handle exposed on a [`GhosttyTerminal`] ref (`ComponentRef<GhosttyTerminal>` in Rust,
@@ -146,6 +165,11 @@ impl GhosttyTerminalApi {
     pub fn scrollbar(&self) -> ScrollbarInfo {
         self.term.engine.borrow().scrollbar()
     }
+
+    /// Detect a clickable OSC 8 hyperlink, URL, or file path at viewport cell `(col, row)` in Rust.
+    pub fn detect_link_at(&self, col: u16, row: u16) -> Option<DetectedLink> {
+        self.term.engine.borrow().detect_link_at(col, row)
+    }
 }
 
 #[methods]
@@ -165,12 +189,14 @@ impl GhosttyTerminalApi {
         self.term.engine.borrow_mut().reset();
         self.term.sink_text.borrow_mut().reset();
         self.term.composition.set(None);
+        self.term.set_hovered_link(None);
         self.term.bump_rev(true);
     }
 
     /// Clear scrollback history while preserving the active visible screen.
     pub fn clear_scrollback(&self) {
         self.term.engine.borrow_mut().clear_scrollback();
+        self.term.set_hovered_link(None);
         self.term.bump_rev(false);
     }
 
@@ -192,18 +218,21 @@ impl GhosttyTerminalApi {
     /// Scroll the viewport by `delta` rows (negative scrolls up into scrollback, positive scrolls down).
     pub fn scroll_lines(&self, delta: i32) {
         self.term.engine.borrow_mut().scroll_lines(delta);
+        self.term.set_hovered_link(None);
         self.term.bump_rev(false);
     }
 
     /// Scroll the viewport to the oldest line in scrollback.
     pub fn scroll_to_top(&self) {
         self.term.engine.borrow_mut().scroll_to_top();
+        self.term.set_hovered_link(None);
         self.term.bump_rev(false);
     }
 
     /// Pin the viewport back to the live bottom of the active screen.
     pub fn scroll_to_bottom(&self) {
         self.term.engine.borrow_mut().scroll_to_bottom();
+        self.term.set_hovered_link(None);
         self.term.bump_rev(false);
     }
 
@@ -331,6 +360,78 @@ impl GhosttyTerminalApi {
     pub fn renderer_backend(&self) -> String {
         self.term.active_renderer_backend()
     }
+
+    /// Apply a custom runtime JSON theme patch on top of the active theme, returning `true` on success.
+    pub fn set_custom_theme(&self, json: String) -> bool {
+        let base = resolve_theme(
+            self.term.props.theme.get_untracked(),
+            dark(),
+            self.term.props.custom_theme.get_untracked().as_deref(),
+            None,
+        );
+        let Ok(patched) = base.apply_custom_json(&json) else {
+            return false;
+        };
+        self.term.engine.borrow_mut().set_theme(patched);
+        self.term.imperative_custom_theme.set(Some(json));
+        self.term.bump_rev(false);
+        true
+    }
+
+    /// Scroll upward to the previous OSC 133 shell prompt row, returning `true` if navigated.
+    pub fn jump_to_prev_prompt(&self) -> bool {
+        let jumped = self.term.engine.borrow_mut().jump_to_prev_prompt();
+        if jumped {
+            self.term.set_hovered_link(None);
+            self.term.bump_rev(false);
+        }
+        jumped
+    }
+
+    /// Scroll downward to the next OSC 133 shell prompt row, returning `true` if navigated.
+    pub fn jump_to_next_prompt(&self) -> bool {
+        let jumped = self.term.engine.borrow_mut().jump_to_next_prompt();
+        if jumped {
+            self.term.set_hovered_link(None);
+            self.term.bump_rev(false);
+        }
+        jumped
+    }
+
+    /// Select and return the OSC 133 command output block containing viewport cell `(col, row)`.
+    pub fn select_command_output(&self, col: u32, row: u32) -> String {
+        let col = col.min(u32::from(u16::MAX)) as u16;
+        let row = row.min(u32::from(u16::MAX)) as u16;
+        let text = self
+            .term
+            .engine
+            .borrow_mut()
+            .select_command_output(col, row);
+        self.term.bump_rev(false);
+        self.term.emit_selection_if_changed();
+        text
+    }
+
+    /// Return the clickable URL or source file path at viewport cell `(col, row)`, if any.
+    pub fn link_at(&self, col: u32, row: u32) -> Option<String> {
+        let col = col.min(u32::from(u16::MAX)) as u16;
+        let row = row.min(u32::from(u16::MAX)) as u16;
+        if self.term.props.auto_detect_links.get_untracked() {
+            self.term
+                .engine
+                .borrow()
+                .detect_link_at(col, row)
+                .map(|link| link.url)
+        } else {
+            self.term.engine.borrow().hyperlink_at(col, row)
+        }
+    }
+
+    /// Encode and emit a host clipboard text response for a prior OSC 52 `?` read query.
+    pub fn reply_clipboard_read(&self, text: String) {
+        let encoded = self.term.engine.borrow().encode_clipboard_read_reply(&text);
+        self.term.send_bytes(&encoded);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,12 +467,15 @@ struct TermState {
     cursor_blink_on: Signal<bool>,
     blink_reset: Signal<u64>,
     zoom_scale: Signal<f32>,
+    hovered_link: Signal<Option<(u16, u16, u16)>>,
+    imperative_custom_theme: Signal<Option<String>>,
     cell_width: Memo<Points>,
     applied_size: Rc<Cell<Option<GridSize>>>,
     pending_resize: Rc<Cell<Option<(GridSize, Instant)>>>,
     sink_text: Rc<RefCell<SinkText>>,
     last_selection: Rc<RefCell<String>>,
     drag: Rc<Cell<Option<DragSelection>>>,
+    scrollbar_dragging: Rc<Cell<bool>>,
     mouse_button_down: Rc<Cell<Option<TermMouseButton>>>,
     wheel_accum: Rc<Cell<f32>>,
     touch_is_finger: Rc<Cell<bool>>,
@@ -385,6 +489,12 @@ impl TermState {
         self.rev.update(|r| *r = r.wrapping_add(1));
         if reset_blink {
             self.blink_reset.update(|b| *b = b.wrapping_add(1));
+        }
+    }
+
+    fn set_hovered_link(&self, next: Option<(u16, u16, u16)>) {
+        if self.hovered_link.get_untracked() != next {
+            self.hovered_link.set(next);
         }
     }
 
@@ -465,6 +575,7 @@ impl TermState {
             return;
         }
         let events = self.engine.borrow_mut().feed(bytes);
+        self.set_hovered_link(None);
         self.bump_rev(true);
         for ev in events {
             match ev {
@@ -481,6 +592,12 @@ impl TermState {
                     if self.props.clipboard_write.get_untracked() {
                         self.cx
                             .emit(GhosttyTerminalEvent::ClipboardWrite(text.into()));
+                    }
+                }
+                GhosttyEvent::ClipboardRead { location } => {
+                    if self.props.clipboard_read.get_untracked() {
+                        self.cx
+                            .emit(GhosttyTerminalEvent::ClipboardRead(location.into()));
                     }
                 }
                 GhosttyEvent::DesktopNotification { title, body } => {
@@ -551,6 +668,10 @@ impl TermState {
         let focused = self.focused.get_untracked();
         let comp = self.composition.get_untracked();
         let blink_on = self.cursor_blink_on.get_untracked();
+        let ligatures = self.props.ligatures.get_untracked();
+        let hovered_link = self.hovered_link.get_untracked();
+        let post_process = self.props.post_process_shader.get_untracked();
+        let post_process_wgsl = post_process.as_deref().filter(|s| !s.trim().is_empty());
         let (frame, theme) = {
             let mut eng = self.engine.borrow_mut();
             let frame = eng.frame();
@@ -562,6 +683,9 @@ impl TermState {
             composition: comp.as_deref(),
             cursor_blink_on: blink_on,
             theme: &theme,
+            ligatures,
+            hovered_link,
+            post_process_wgsl,
         };
         let scene = Arc::new(build_gpu_scene(&frame, &gpu_metrics, &overlay));
         let published = publish_scene(self.session_id, Arc::clone(&scene));
@@ -630,6 +754,8 @@ impl TermState {
         }
         self.applied_size.set(Some(target));
         self.drag.set(None);
+        self.scrollbar_dragging.set(false);
+        self.set_hovered_link(None);
         self.engine.borrow_mut().resize(
             target.cols,
             target.rows,
@@ -870,7 +996,41 @@ impl TermState {
         }
 
         self.engine.borrow_mut().scroll_lines(lines);
+        self.set_hovered_link(None);
         self.bump_rev(false);
+    }
+
+    fn try_scrub_scrollbar(&self, pos: Point<Points>, require_hit: bool) -> bool {
+        let sb = self.engine.borrow().scrollbar();
+        if sb.total <= sb.len {
+            return false;
+        }
+        let b = self.bounds.get_untracked();
+        let metrics = self.build_paint_metrics(b, false);
+        let track = scrollbar_track_rect(&metrics);
+        if require_hit && !point_in_bounds(pos, track) {
+            return false;
+        }
+        let Some(target_row) = scrollbar_row_for_y(pos.y.0, track, sb) else {
+            return false;
+        };
+        self.set_hovered_link(None);
+        self.engine.borrow_mut().scroll_to_row(target_row);
+        self.bump_rev(false);
+        true
+    }
+
+    fn point_in_grid(&self, pos: Point<Points>) -> bool {
+        let pad = self.props.padding.get_untracked().0.max(0.0);
+        let cw = self.cell_width.get_untracked().0.max(1.0);
+        let lh = self.effective_line_height().0.max(1.0);
+        let (cols, rows) = {
+            let eng = self.engine.borrow();
+            (eng.cols().max(1), eng.rows().max(1))
+        };
+        let gx = pos.x.0 - pad;
+        let gy = pos.y.0 - pad;
+        gx >= 0.0 && gy >= 0.0 && gx < f32::from(cols) * cw && gy < f32::from(rows) * lh
     }
 
     fn handle_wheel(&self, ev: &WheelEvent) {
@@ -902,6 +1062,7 @@ impl TermState {
 
         if mouse_reporting && tracking && !ev.modifiers.shift {
             self.drag.set(None);
+            self.scrollbar_dragging.set(false);
             self.mouse_button_down.set(Some(TermMouseButton::Left));
             let bytes = self.engine.borrow_mut().encode_mouse_button(
                 TermMouseButton::Left,
@@ -916,18 +1077,35 @@ impl TermState {
             return;
         }
 
-        // Cmd+Click (macOS) or Ctrl+Click (other platforms) opens OSC 8 hyperlinks.
+        // Pressing inside the right-edge scrollbar track starts smooth scrollback scrubbing.
+        if self.try_scrub_scrollbar(ev.position, true) {
+            self.drag.set(None);
+            self.scrollbar_dragging.set(true);
+            return;
+        }
+
+        // Cmd+Click (macOS) or Ctrl+Click (other platforms) opens OSC 8 or auto-detected links.
         let apple = try_apple_keys().unwrap_or(false);
         let link_mod = if apple {
             ev.modifiers.cmd
         } else {
             ev.modifiers.ctrl
         };
-        if link_mod && let Some(url) = self.engine.borrow().hyperlink_at(col, row) {
-            self.drag.set(None);
-            self.cx
-                .emit(GhosttyTerminalEvent::HyperlinkClick(url.into()));
-            return;
+        if link_mod {
+            let url = if self.props.auto_detect_links.get_untracked() {
+                self.engine
+                    .borrow()
+                    .detect_link_at(col, row)
+                    .map(|link| link.url)
+            } else {
+                self.engine.borrow().hyperlink_at(col, row)
+            };
+            if let Some(url) = url {
+                self.drag.set(None);
+                self.cx
+                    .emit(GhosttyTerminalEvent::HyperlinkClick(url.into()));
+                return;
+            }
         }
 
         match ev.clicks {
@@ -957,11 +1135,20 @@ impl TermState {
     }
 
     fn handle_mouse_move(&self, ev: &MouseEvent) {
+        if self.scrollbar_dragging.get() {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                self.try_scrub_scrollbar(ev.position, false);
+                return;
+            }
+            self.scrollbar_dragging.set(false);
+        }
+
         let (col, row, gx, gy, cw_u, ch_u) = self.point_to_cell(ev.position);
         let mouse_reporting = self.props.mouse_reporting.get_untracked();
         let tracking = self.engine.borrow().is_mouse_tracking();
 
         if mouse_reporting && tracking && !ev.modifiers.shift {
+            self.set_hovered_link(None);
             let btn = ev.pressed_button.and_then(map_mouse_button);
             let bytes =
                 self.engine
@@ -973,23 +1160,65 @@ impl TermState {
 
         if ev.pressed_button == Some(MouseButton::Left)
             && let Some(mut drag) = self.drag.get()
-            && (drag.moved || col != drag.start_col || row != drag.start_row)
         {
-            drag.moved = true;
-            self.drag.set(Some(drag));
-            self.engine.borrow_mut().select_range(
-                drag.start_col,
-                drag.start_row,
-                col,
-                row,
-                drag.rectangle || ev.modifiers.alt,
-            );
-            self.bump_rev(false);
-            self.emit_selection_if_changed();
+            self.set_hovered_link(None);
+            if drag.moved || col != drag.start_col || row != drag.start_row {
+                drag.moved = true;
+                self.drag.set(Some(drag));
+                self.engine.borrow_mut().select_range(
+                    drag.start_col,
+                    drag.start_row,
+                    col,
+                    row,
+                    drag.rectangle || ev.modifiers.alt,
+                );
+                self.bump_rev(false);
+                self.emit_selection_if_changed();
+            }
+            return;
         }
+
+        if ev.pressed_button.is_some() || !self.point_in_grid(ev.position) {
+            self.set_hovered_link(None);
+            return;
+        }
+
+        // Do not underline links underneath the interactive scrollbar track.
+        let sb = self.engine.borrow().scrollbar();
+        if sb.total > sb.len {
+            let b = self.bounds.get_untracked();
+            let metrics = self.build_paint_metrics(b, false);
+            if point_in_bounds(ev.position, scrollbar_track_rect(&metrics)) {
+                self.set_hovered_link(None);
+                return;
+            }
+        }
+
+        let span = if self.props.auto_detect_links.get_untracked() {
+            self.engine
+                .borrow()
+                .detect_link_at(col, row)
+                .map(|link| (row, link.start_col, link.end_col))
+        } else {
+            let eng = self.engine.borrow();
+            if eng.hyperlink_at(col, row).is_some() {
+                eng.detect_link_at(col, row)
+                    .map(|link| (row, link.start_col, link.end_col))
+            } else {
+                None
+            }
+        };
+        self.set_hovered_link(span);
+    }
+
+    fn handle_mouse_leave(&self) {
+        self.set_hovered_link(None);
     }
 
     fn handle_mouse_up(&self, ev: &MouseEvent) {
+        if self.scrollbar_dragging.replace(false) {
+            return;
+        }
         let (_, _, gx, gy, cw_u, ch_u) = self.point_to_cell(ev.position);
         let released = ev
             .button
@@ -1023,6 +1252,9 @@ impl TermState {
     }
 
     fn handle_press_up(&self, ev: &PressEvent) {
+        if self.scrollbar_dragging.replace(false) {
+            return;
+        }
         if let Some(btn) = self.mouse_button_down.take() {
             let (_, _, gx, gy, cw_u, ch_u) = self.point_to_cell(ev.position);
             let bytes = self.engine.borrow_mut().encode_mouse_button(
@@ -1051,32 +1283,39 @@ impl TermState {
     fn handle_context_menu(&self, ev: &ContextMenuEvent) {
         let mouse_reporting = self.props.mouse_reporting.get_untracked();
         let tracking = self.engine.borrow().is_mouse_tracking();
-        if !mouse_reporting || !tracking || ev.modifiers.shift {
+        if mouse_reporting && tracking && !ev.modifiers.shift {
+            let (_, _, gx, gy, cw_u, ch_u) = self.point_to_cell(ev.position);
+            let mut eng = self.engine.borrow_mut();
+            let mut bytes = eng.encode_mouse_button(
+                TermMouseButton::Right,
+                true,
+                gx,
+                gy,
+                cw_u,
+                ch_u,
+                ev.modifiers,
+            );
+            let up = eng.encode_mouse_button(
+                TermMouseButton::Right,
+                false,
+                gx,
+                gy,
+                cw_u,
+                ch_u,
+                ev.modifiers,
+            );
+            bytes.extend_from_slice(&up);
+            drop(eng);
+            self.send_bytes(&bytes);
             return;
         }
-        let (_, _, gx, gy, cw_u, ch_u) = self.point_to_cell(ev.position);
-        let mut eng = self.engine.borrow_mut();
-        let mut bytes = eng.encode_mouse_button(
-            TermMouseButton::Right,
-            true,
-            gx,
-            gy,
-            cw_u,
-            ch_u,
-            ev.modifiers,
-        );
-        let up = eng.encode_mouse_button(
-            TermMouseButton::Right,
-            false,
-            gx,
-            gy,
-            cw_u,
-            ch_u,
-            ev.modifiers,
-        );
-        bytes.extend_from_slice(&up);
-        drop(eng);
-        self.send_bytes(&bytes);
+
+        let selection = self.engine.borrow().selection_text().unwrap_or_default();
+        self.cx.emit(GhosttyTerminalEvent::ContextMenu(
+            ev.position.x.0,
+            ev.position.y.0,
+            selection.into(),
+        ));
     }
 
     fn handle_touch_event(&self, touch: &nsh_core::TouchEvent) {
@@ -1163,6 +1402,7 @@ const fn mods_none() -> Modifiers {
         alt: false,
         shift: false,
         cmd: false,
+        alt_graph: false,
     }
 }
 
@@ -1718,7 +1958,12 @@ pub fn GhosttyTerminal(
     props: GhosttyTerminalProps,
     cx: Scope<GhosttyTerminalEvent>,
 ) -> impl IntoElement {
-    let initial_theme = TerminalTheme::from_name(props.theme.get_untracked(), dark());
+    let initial_theme = resolve_theme(
+        props.theme.get_untracked(),
+        dark(),
+        props.custom_theme.get_untracked().as_deref(),
+        None,
+    );
     let scrollback = props.scrollback.get_untracked() as usize;
     let mut initial_engine = GhosttyEngine::new(80, 24, scrollback, initial_theme);
     initial_engine.set_default_cursor_style(
@@ -1726,6 +1971,7 @@ pub fn GhosttyTerminal(
         props.cursor_blink.get_untracked(),
     );
     initial_engine.set_clipboard_write_allowed(props.clipboard_write.get_untracked());
+    initial_engine.set_clipboard_read_allowed(props.clipboard_read.get_untracked());
     initial_engine.set_option_as_alt(props.macos_option_as_alt.get_untracked());
 
     let session_id = allocate_session();
@@ -1734,6 +1980,17 @@ pub fn GhosttyTerminal(
     });
 
     let zoom_scale = signal(1.0_f32);
+    let imperative_custom_theme = signal(None::<String>);
+    let resolved_theme = computed(move || {
+        let prop_patch = props.custom_theme.get();
+        let imp_patch = imperative_custom_theme.get();
+        resolve_theme(
+            props.theme.get(),
+            dark(),
+            prop_patch.as_deref(),
+            imp_patch.as_deref(),
+        )
+    });
     let family = move || resolve_font_family(props.font_family.get());
     let eff_font_size = move || {
         let base = props.font_size.get().0.max(6.0);
@@ -1769,12 +2026,15 @@ pub fn GhosttyTerminal(
         cursor_blink_on: signal(true),
         blink_reset: signal(0),
         zoom_scale,
+        hovered_link: signal(None),
+        imperative_custom_theme,
         cell_width,
         applied_size: Rc::new(Cell::new(None)),
         pending_resize: Rc::new(Cell::new(None)),
         sink_text: Rc::default(),
         last_selection: Rc::default(),
         drag: Rc::new(Cell::new(None)),
+        scrollbar_dragging: Rc::new(Cell::new(false)),
         mouse_button_down: Rc::new(Cell::new(None)),
         wheel_accum: Rc::new(Cell::new(0.0)),
         touch_is_finger: Rc::new(Cell::new(false)),
@@ -1788,28 +2048,30 @@ pub fn GhosttyTerminal(
     });
     state.bind_keys();
 
-    // Sync theme preset + system appearance (light/dark) reactively into the engine.
+    // Sync theme preset + custom JSON patch + system appearance (light/dark) into the engine.
     {
         let s = state.clone();
         effect(move || {
-            let resolved = TerminalTheme::from_name(props.theme.get(), dark());
+            let resolved = resolved_theme.get();
             s.engine.borrow_mut().set_theme(resolved);
             s.bump_rev(false);
         });
     }
 
-    // Sync default cursor style, blink, clipboard write policy, and macOS Option-as-Alt.
+    // Sync default cursor style, blink, clipboard write/read policies, and macOS Option-as-Alt.
     {
         let s = state.clone();
         effect(move || {
             let style = props.cursor_style.get();
             let blink = props.cursor_blink.get();
-            let clip = props.clipboard_write.get();
+            let clip_write = props.clipboard_write.get();
+            let clip_read = props.clipboard_read.get();
             let opt_alt = props.macos_option_as_alt.get();
             {
                 let mut eng = s.engine.borrow_mut();
                 eng.set_default_cursor_style(style, blink);
-                eng.set_clipboard_write_allowed(clip);
+                eng.set_clipboard_write_allowed(clip_write);
+                eng.set_clipboard_read_allowed(clip_read);
                 eng.set_option_as_alt(opt_alt);
             }
             s.bump_rev(false);
@@ -1866,8 +2128,11 @@ pub fn GhosttyTerminal(
             let focused = s.focused.get();
             let comp = s.composition.get();
             let blink_on = s.cursor_blink_on.get();
-            let _ = dark();
-            let _ = props.theme.get();
+            let ligatures = props.ligatures.get();
+            let hovered_link = s.hovered_link.get();
+            let post_process = props.post_process_shader.get();
+            let post_process_wgsl = post_process.as_deref().filter(|w| !w.trim().is_empty());
+            let _ = resolved_theme.get();
             let gpu_metrics = s.build_gpu_metrics(b, true);
             let frame = s.frame_for_rev(rev);
             let theme = s.engine.borrow().theme().clone();
@@ -1876,6 +2141,9 @@ pub fn GhosttyTerminal(
                 composition: comp.as_deref(),
                 cursor_blink_on: blink_on,
                 theme: &theme,
+                ligatures,
+                hovered_link,
+                post_process_wgsl,
             };
             let scene = Arc::new(build_gpu_scene(&frame, &gpu_metrics, &overlay));
             let published = publish_scene(s.session_id, scene);
@@ -1911,6 +2179,12 @@ pub fn GhosttyTerminal(
                 .prop("theme", move || {
                     serde_json::json!(props.theme.get().js_name())
                 })
+                .prop("ligatures", move || {
+                    serde_json::json!(props.ligatures.get())
+                })
+                .prop("postProcessShader", move || {
+                    serde_json::json!(props.post_process_shader.get().as_deref())
+                })
                 .prop("focused", move || serde_json::json!(focused_sig.get()))
                 .into_element()
         } else {
@@ -1921,8 +2195,8 @@ pub fn GhosttyTerminal(
                 let focused = paint_state.focused.get();
                 let comp = paint_state.composition.get();
                 let blink_on = paint_state.cursor_blink_on.get();
-                let _ = dark();
-                let _ = props.theme.get();
+                let hovered_link = paint_state.hovered_link.get();
+                let _ = resolved_theme.get();
                 let paint_metrics = paint_state.build_paint_metrics(b, true);
                 let frame = paint_state.frame_for_rev(rev);
                 let theme = paint_state.engine.borrow().theme().clone();
@@ -1931,6 +2205,7 @@ pub fn GhosttyTerminal(
                     composition: comp.as_deref(),
                     cursor_blink_on: blink_on,
                     theme: &theme,
+                    hovered_link,
                 };
                 paint_frame(&frame, &paint_metrics, &paint_overlay)
             })
@@ -1955,6 +2230,7 @@ pub fn GhosttyTerminal(
         s_press_down,
         s_press_up,
         s_mouse_move,
+        s_mouse_leave,
         s_mouse_up,
         s_ctx_menu,
         s_touch,
@@ -1964,7 +2240,10 @@ pub fn GhosttyTerminal(
         s_release,
         s_term,
         s_pinch,
+        s_a11y,
     ) = (
+        state.clone(),
+        state.clone(),
         state.clone(),
         state.clone(),
         state.clone(),
@@ -1983,15 +2262,31 @@ pub fn GhosttyTerminal(
         state.clone(),
     );
     let capture_focused = state.focused;
+    let hovered_sig = state.hovered_link;
 
     view()
         .relative()
         .overflow_hidden()
         .cursor(Cursor::Text)
-        .bg(move || {
-            TerminalTheme::from_name(props.theme.get(), dark())
-                .background
-                .to_hsla()
+        .style_when(
+            move || hovered_sig.get().is_some(),
+            |s| s.cursor(Cursor::Pointer),
+        )
+        .bg(move || resolved_theme.get().background.to_hsla())
+        .optional_label(move || {
+            let custom = props.accessibility_label.get();
+            if use_gpu.get() {
+                let rev = s_a11y.rev.get();
+                let frame = s_a11y.frame_for_rev(rev);
+                let title = s_a11y.engine.borrow().title();
+                Some(format_gpu_accessibility_label(
+                    custom.as_deref(),
+                    &title,
+                    &frame,
+                ))
+            } else {
+                custom.filter(|label| !label.is_empty())
+            }
         })
         .capture_keys(move || {
             if capture_focused.get() {
@@ -2012,6 +2307,7 @@ pub fn GhosttyTerminal(
         .on_press_down(move |ev: &PressEvent| s_press_down.handle_press_down(ev))
         .on_press_up(move |ev: &PressEvent| s_press_up.handle_press_up(ev))
         .on_mouse_move(move |ev: &MouseEvent| s_mouse_move.handle_mouse_move(ev))
+        .on_mouse_leave(move |_: &MouseEvent| s_mouse_leave.handle_mouse_leave())
         .on_mouse_up(move |ev: &MouseEvent| s_mouse_up.handle_mouse_up(ev))
         .on_context_menu(move |ev: &ContextMenuEvent| s_ctx_menu.handle_context_menu(ev))
         .on_touch(move |ev: &nsh_core::TouchEvent| s_touch.handle_touch_event(ev))
@@ -2083,6 +2379,91 @@ fn build_ime_sink(
         .on_blur(move || s_blur.on_focus_changed(false))
 }
 
+fn resolve_theme(
+    name: TerminalThemeName,
+    is_dark: bool,
+    prop_custom_json: Option<&str>,
+    imperative_custom_json: Option<&str>,
+) -> TerminalTheme {
+    let mut resolved = TerminalTheme::from_name(name, is_dark);
+    if let Some(json) = prop_custom_json
+        && !json.trim().is_empty()
+        && let Ok(patched) = resolved.apply_custom_json(json)
+    {
+        resolved = patched;
+    }
+    if let Some(json) = imperative_custom_json
+        && !json.trim().is_empty()
+        && let Ok(patched) = resolved.apply_custom_json(json)
+    {
+        resolved = patched;
+    }
+    resolved
+}
+
+fn point_in_bounds(pos: Point<Points>, rect: Bounds<Points>) -> bool {
+    pos.x.0 >= rect.origin.x.0
+        && pos.x.0 <= rect.origin.x.0 + rect.size.width.0
+        && pos.y.0 >= rect.origin.y.0
+        && pos.y.0 <= rect.origin.y.0 + rect.size.height.0
+}
+
+fn scrollbar_row_for_y(y: f32, track: Bounds<Points>, sb: ScrollbarInfo) -> Option<usize> {
+    if sb.total <= sb.len {
+        return None;
+    }
+    let max_offset = sb.total.saturating_sub(sb.len);
+    if max_offset == 0 {
+        return None;
+    }
+    let track_h = track.size.height.0.max(1.0);
+    let ratio = ((y - track.origin.y.0) / track_h).clamp(0.0, 1.0);
+    Some(((ratio as f64) * (max_offset as f64)).round() as usize)
+}
+
+fn last_non_empty_frame_line(frame: &TerminalFrame) -> String {
+    const MAX_CHARS: usize = 160;
+    for row in frame.rows_data.iter().rev() {
+        if row.runs.is_empty() {
+            continue;
+        }
+        let mut line = String::new();
+        for run in &row.runs {
+            if !run.attrs.invisible {
+                line.push_str(&run.text);
+            }
+        }
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(MAX_CHARS).collect();
+        }
+    }
+    String::new()
+}
+
+fn format_gpu_accessibility_label(
+    base: Option<&str>,
+    title: &str,
+    frame: &TerminalFrame,
+) -> SharedString {
+    let prefix = base
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Terminal");
+    let title_trimmed = title.trim();
+    let last_line = last_non_empty_frame_line(frame);
+
+    let mut parts: Vec<&str> = Vec::with_capacity(3);
+    parts.push(prefix);
+    if !title_trimmed.is_empty() && title_trimmed != prefix {
+        parts.push(title_trimmed);
+    }
+    if !last_line.is_empty() && last_line != title_trimmed && last_line != prefix {
+        parts.push(last_line.as_str());
+    }
+    parts.join(" — ").into()
+}
+
 /// Filter [`bound_keys`] against OS-reserved keystrokes (such as `F11` full-screen on
 /// Windows / Linux / HarmonyOS desktop) so `on_key_with` never panics or logs errors on any host.
 fn bindable_keys(
@@ -2102,6 +2483,7 @@ fn bindable_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Rgb;
 
     #[test]
     fn every_bound_key_parses_for_apple_and_non_apple() {
@@ -2148,5 +2530,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn resolve_theme_layers_prop_and_imperative_custom_json() {
+        let resolved = resolve_theme(
+            TerminalThemeName::GhosttyDark,
+            true,
+            Some(r##"{"background":"#102030","foreground":"#abcdef"}"##),
+            Some(r##"{"foreground":"#fedcba"}"##),
+        );
+        assert_eq!(resolved.background, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(resolved.foreground, Rgb(0xfe, 0xdc, 0xba));
+    }
+
+    #[test]
+    fn scrollbar_row_for_y_maps_top_middle_and_bottom() {
+        let track = bounds(point(px(642.0), px(4.0)), size(px(14.0), px(400.0)));
+        let sb = ScrollbarInfo {
+            total: 124,
+            offset: 100,
+            len: 24,
+        };
+        assert_eq!(scrollbar_row_for_y(4.0, track, sb), Some(0));
+        assert_eq!(scrollbar_row_for_y(204.0, track, sb), Some(50));
+        assert_eq!(scrollbar_row_for_y(404.0, track, sb), Some(100));
+        assert_eq!(scrollbar_row_for_y(-50.0, track, sb), Some(0));
+        assert_eq!(scrollbar_row_for_y(999.0, track, sb), Some(100));
+        assert_eq!(
+            scrollbar_row_for_y(
+                100.0,
+                track,
+                ScrollbarInfo {
+                    total: 24,
+                    offset: 0,
+                    len: 24,
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn gpu_accessibility_label_summarizes_base_title_and_last_line() {
+        let mut engine = GhosttyEngine::new(
+            40,
+            6,
+            100,
+            TerminalTheme::from_name(TerminalThemeName::GhosttyDark, true),
+        );
+        engine.feed(b"\x1b]2;zsh - nsh\x07$ cargo test\r\nok 42 passed");
+        let frame = engine.frame();
+        let label = format_gpu_accessibility_label(Some("Main Shell"), &engine.title(), &frame);
+        assert!(label.contains("Main Shell"), "label was: {label}");
+        assert!(label.contains("zsh - nsh"), "label was: {label}");
+        assert!(label.contains("ok 42 passed"), "label was: {label}");
     }
 }

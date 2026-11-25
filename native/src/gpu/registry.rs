@@ -257,6 +257,7 @@ mod tests {
                 flags: 0,
                 text: "hello gpu".to_string(),
             }],
+            ..Default::default()
         }
     }
 

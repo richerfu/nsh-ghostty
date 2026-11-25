@@ -41,15 +41,21 @@ pub use emulator::{
     ghostty_emulator_factory, ghostty_provider, provide_ghostty_emulator,
 };
 pub use engine::{
-    BgSpan, CellAttrs, FrameCursor, FrameRow, FrameRun, GhosttyCursorStyle, GhosttyEngine,
-    GhosttyEvent, HighlightSpan, OptionAsAltMode, ScrollbarInfo, TerminalFrame, UnderlineKind,
+    BgSpan, CellAttrs, DetectedLink, DetectedLinkKind, FrameCursor, FrameImageData,
+    FrameImagePlacement, FrameRow, FrameRun, GhosttyCursorStyle, GhosttyEngine, GhosttyEvent,
+    HighlightSpan, ImageLayerKind, OptionAsAltMode, ScrollbarInfo, SemanticPromptKind,
+    TerminalFrame, UnderlineKind,
 };
-pub use gpu::TerminalRendererMode;
-pub use painter::{PaintMetrics, PaintOverlay, paint_frame};
+pub use gpu::{
+    GpuImageLayer, GpuImagePlacement, GpuImageTexture, POST_PROCESS_CRT_WGSL, TerminalRendererMode,
+};
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub use gpu::{PlatformSurface, PlatformSurfaceKind};
+pub use painter::{PaintMetrics, PaintOverlay, paint_frame, scrollbar_track_rect};
 #[cfg(all(feature = "pty", not(target_arch = "wasm32")))]
 pub use session::GhosttyPty;
 pub use session::{Ghostty, GhosttySession};
-pub use theme::{Rgb, TerminalTheme, TerminalThemeName};
+pub use theme::{CustomThemePatch, Rgb, TerminalTheme, TerminalThemeName};
 
 use nsh_core::prelude::{Registry, native_module};
 
@@ -87,10 +93,40 @@ mod tests {
         let module_specs = reg.module_specs();
         let modules: Vec<&str> = module_specs.iter().map(|m| m.name).collect();
         assert!(modules.contains(&"Ghostty"));
+        let ghostty_mod = module_specs
+            .iter()
+            .find(|m| m.name == "Ghostty")
+            .expect("Ghostty module registered");
+        assert!(
+            ghostty_mod
+                .functions
+                .iter()
+                .any(|f| f.name == "capabilities"),
+            "Ghostty.capabilities missing from registry"
+        );
 
         let class_specs = reg.class_specs();
         let classes: Vec<&str> = class_specs.iter().map(|c| c.name).collect();
         assert!(classes.contains(&"GhosttySession"));
+        let session_cls = class_specs
+            .iter()
+            .find(|c| c.name == "GhosttySession")
+            .expect("GhosttySession class registered");
+        for expected in [
+            "setCustomTheme",
+            "jumpToPrevPrompt",
+            "jumpToNextPrompt",
+            "selectCommandOutput",
+            "linkAt",
+            "kittyImageCount",
+            "injectInlineImageRgba",
+            "replyClipboardRead",
+        ] {
+            assert!(
+                session_cls.members.iter().any(|m| m.name == expected),
+                "GhosttySession.{expected} missing from registry"
+            );
+        }
         #[cfg(all(feature = "pty", not(target_arch = "wasm32")))]
         assert!(classes.contains(&"GhosttyPty"));
     }

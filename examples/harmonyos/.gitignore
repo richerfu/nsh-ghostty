@@ -1,0 +1,7 @@
+.nsh/
+dist/
+target/
+*.hap
+*.log
+build-profile.local.json5
+nsh.local.json

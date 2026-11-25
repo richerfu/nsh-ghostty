@@ -10,12 +10,51 @@ use super::registry::{encode_session_packet, register_surface_backend_owned, ses
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 use std::ffi::c_void;
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 use super::registry::acquire_scene;
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 use super::wgpu_renderer::WgpuTerminalRenderer;
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn last_gpu_error_slot() -> &'static Mutex<String> {
+    static SLOT: OnceLock<Mutex<String>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(String::new()))
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn set_last_gpu_error(msg: impl Into<String>) {
+    let msg = msg.into();
+    eprintln!("[nsh-ghostty/gpu] {msg}");
+    let mut guard = last_gpu_error_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = msg;
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn clear_last_gpu_error() {
+    let mut guard = last_gpu_error_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.clear();
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+unsafe fn write_utf8_c_buf(text: &str, out_buf: *mut u8, cap: usize) -> usize {
+    let bytes = text.as_bytes();
+    if !out_buf.is_null() && cap > 0 {
+        let copy_len = bytes.len().min(cap - 1);
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, copy_len);
+            *out_buf.add(copy_len) = 0;
+        }
+    }
+    bytes.len()
+}
 
 /// Encode the latest published [`GpuScene`](super::scene::GpuScene) for `session_id` into a newly
 /// allocated heap buffer containing a binary `GHFR` packet.
@@ -122,8 +161,12 @@ struct OhosWgpuHandle {
 /// obtained from `OH_NativeXComponent_Callback::OnSurfaceCreated`.
 ///
 /// Returns an opaque handle to pass to [`nsh_ghostty_wgpu_ohos_resize`],
-/// [`nsh_ghostty_wgpu_ohos_render_session`], and [`nsh_ghostty_wgpu_ohos_destroy`], or null on
-/// failure.
+/// [`nsh_ghostty_wgpu_ohos_render_session`], [`nsh_ghostty_wgpu_ohos_surface_info`], and
+/// [`nsh_ghostty_wgpu_ohos_destroy`], or null on failure (details recorded in
+/// [`nsh_ghostty_wgpu_ohos_last_error`] and stderr).
+///
+/// Note: on OpenGL ES / EGL backends, create/resize/render/destroy MUST be invoked on the same
+/// thread (either the UI thread or a dedicated compositor worker thread).
 ///
 /// # Safety
 /// `native_window` must be a valid non-null `OHNativeWindow*` retained until
@@ -136,20 +179,66 @@ pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_create(
     height_px: u32,
     scale: f32,
 ) -> *mut c_void {
+    clear_last_gpu_error();
     if native_window.is_null() {
+        set_last_gpu_error("nsh_ghostty_wgpu_ohos_create: native_window is null");
         return std::ptr::null_mut();
     }
-    let Ok(renderer) =
-        (unsafe { WgpuTerminalRenderer::from_ohos_window(native_window, width_px, height_px) })
-    else {
-        return std::ptr::null_mut();
-    };
+    let renderer =
+        match unsafe { WgpuTerminalRenderer::from_ohos_window(native_window, width_px, height_px) }
+        {
+            Ok(r) => r,
+            Err(err) => {
+                set_last_gpu_error(format!("nsh_ghostty_wgpu_ohos_create failed: {err}"));
+                return std::ptr::null_mut();
+            }
+        };
     let handle = Box::new(OhosWgpuHandle {
         renderer,
         scale: scale.clamp(0.5, 4.0),
         last_revision: 0,
     });
     Box::into_raw(handle) as *mut c_void
+}
+
+/// Copy the most recent GPU error string (NUL-terminated UTF-8) into `out_buf` (capacity `cap`).
+///
+/// Returns the total byte length of the error message (excluding NUL), or `0` if no error is set.
+///
+/// # Safety
+/// When `out_buf` is non-null and `cap > 0`, `out_buf` must be valid for writes of `cap` bytes.
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_last_error(out_buf: *mut u8, cap: usize) -> usize {
+    let guard = last_gpu_error_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    unsafe { write_utf8_c_buf(&guard, out_buf, cap) }
+}
+
+/// Copy the active GPU backend + adapter label (e.g. `"wgpu-gles (Maleoon 916)"`) for `handle`
+/// into `out_buf` (NUL-terminated UTF-8). Returns byte length (excluding NUL), or `0` if null.
+///
+/// # Safety
+/// `handle` must be null or a live pointer from [`nsh_ghostty_wgpu_ohos_create`]; when `out_buf`
+/// is non-null and `cap > 0`, it must be valid for writes of `cap` bytes.
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_surface_info(
+    handle: *mut c_void,
+    out_buf: *mut u8,
+    cap: usize,
+) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    let state = unsafe { &*(handle as *const OhosWgpuHandle) };
+    let info = format!(
+        "{} ({})",
+        state.renderer.backend_name(),
+        state.renderer.adapter_name()
+    );
+    unsafe { write_utf8_c_buf(&info, out_buf, cap) }
 }
 
 /// Resize a HarmonyOS `XComponent` [`WgpuTerminalRenderer`] surface handle.
@@ -177,7 +266,8 @@ pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_resize(
 /// HarmonyOS `XComponent` surface handle if its revision has advanced.
 ///
 /// Returns `> 0` (draw call count) when a new frame was rendered & presented, `0` when the
-/// revision had not changed, or `-1` on error / null handle.
+/// revision had not changed, or `-1` on error / null handle (details recorded in
+/// [`nsh_ghostty_wgpu_ohos_last_error`] and stderr).
 ///
 /// # Safety
 /// `handle` must be a live pointer returned by [`nsh_ghostty_wgpu_ohos_create`] (or null).
@@ -188,6 +278,7 @@ pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_render_session(
     session_id: u64,
 ) -> i32 {
     if handle.is_null() {
+        set_last_gpu_error("nsh_ghostty_wgpu_ohos_render_session: handle is null");
         return -1;
     }
     let state = unsafe { &mut *(handle as *mut OhosWgpuHandle) };
@@ -203,8 +294,33 @@ pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_render_session(
             state.last_revision = rev;
             draws as i32
         }
-        Err(_) => -1,
+        Err(err) => {
+            set_last_gpu_error(format!(
+                "nsh_ghostty_wgpu_ohos_render_session(session={session_id}, rev={rev}) failed: {err}"
+            ));
+            -1
+        }
     }
+}
+
+/// Force-render the latest published [`GpuScene`](super::scene::GpuScene) for `session_id` even
+/// when the revision counter has not changed (useful after surface recreation or exposure).
+///
+/// # Safety
+/// `handle` must be a live pointer returned by [`nsh_ghostty_wgpu_ohos_create`] (or null).
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsh_ghostty_wgpu_ohos_render_session_force(
+    handle: *mut c_void,
+    session_id: u64,
+) -> i32 {
+    if handle.is_null() {
+        set_last_gpu_error("nsh_ghostty_wgpu_ohos_render_session_force: handle is null");
+        return -1;
+    }
+    let state = unsafe { &mut *(handle as *mut OhosWgpuHandle) };
+    state.last_revision = 0;
+    unsafe { nsh_ghostty_wgpu_ohos_render_session(handle, session_id) }
 }
 
 /// Destroy a HarmonyOS `XComponent` [`WgpuTerminalRenderer`] handle created by
@@ -296,5 +412,33 @@ mod tests {
         assert!(!unsafe { nsh_ghostty_surface_packet_encode(sid, &mut ptr, std::ptr::null_mut()) });
 
         assert!(release_session(sid));
+    }
+
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    #[test]
+    fn cabi_ohos_error_reporting_and_null_guards() {
+        let handle = unsafe { nsh_ghostty_wgpu_ohos_create(std::ptr::null_mut(), 800, 600, 2.0) };
+        assert!(handle.is_null());
+
+        let mut buf = [0u8; 256];
+        let err_len = unsafe { nsh_ghostty_wgpu_ohos_last_error(buf.as_mut_ptr(), buf.len()) };
+        assert!(err_len > 0);
+        let msg = std::str::from_utf8(&buf[..err_len.min(buf.len() - 1)]).unwrap();
+        assert!(msg.contains("native_window is null"), "err={msg}");
+
+        assert_eq!(
+            unsafe { nsh_ghostty_wgpu_ohos_render_session(std::ptr::null_mut(), 1) },
+            -1
+        );
+        assert_eq!(
+            unsafe {
+                nsh_ghostty_wgpu_ohos_surface_info(std::ptr::null_mut(), buf.as_mut_ptr(), 256)
+            },
+            0
+        );
+        unsafe {
+            nsh_ghostty_wgpu_ohos_resize(std::ptr::null_mut(), 100, 100, 1.0);
+            nsh_ghostty_wgpu_ohos_destroy(std::ptr::null_mut());
+        }
     }
 }

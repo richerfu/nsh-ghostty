@@ -1,0 +1,6 @@
+{
+  "name": "libnsh_ghostty_ohos_surface.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "HarmonyOS XComponent GPU surface bridge for nsh-ghostty"
+}

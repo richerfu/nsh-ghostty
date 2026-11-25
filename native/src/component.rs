@@ -499,8 +499,34 @@ impl TermState {
         }
     }
 
-    fn build_metrics(&self, bounds: Bounds<Points>, tracked: bool) -> (PaintMetrics, GpuMetrics) {
-        let (cw, lh, fs, pad, fam) = if tracked {
+    fn build_paint_metrics(&self, bounds: Bounds<Points>, tracked: bool) -> PaintMetrics {
+        let (cw, lh, fs, pad, fam) = self.resolved_metric_values(tracked);
+        PaintMetrics {
+            cell_width: cw,
+            line_height: lh,
+            font_family: fam,
+            font_size: fs,
+            padding: pad,
+            width: bounds.size.width.0,
+            height: bounds.size.height.0,
+        }
+    }
+
+    fn build_gpu_metrics(&self, bounds: Bounds<Points>, tracked: bool) -> GpuMetrics {
+        let (cw, lh, fs, pad, fam) = self.resolved_metric_values(tracked);
+        GpuMetrics {
+            cell_width: cw,
+            line_height: lh,
+            font_family: fam,
+            font_size: fs,
+            padding: pad,
+            width: bounds.size.width.0,
+            height: bounds.size.height.0,
+        }
+    }
+
+    fn resolved_metric_values(&self, tracked: bool) -> (f32, f32, f32, f32, String) {
+        if tracked {
             (
                 self.cell_width.get().0.max(1.0),
                 self.effective_line_height_tracked().0.max(1.0),
@@ -516,31 +542,12 @@ impl TermState {
                 self.props.padding.get_untracked().0.max(0.0),
                 self.resolved_family_untracked().to_string(),
             )
-        };
-        let paint_metrics = PaintMetrics {
-            cell_width: cw,
-            line_height: lh,
-            font_family: fam.clone(),
-            font_size: fs,
-            padding: pad,
-            width: bounds.size.width.0,
-            height: bounds.size.height.0,
-        };
-        let gpu_metrics = GpuMetrics {
-            cell_width: cw,
-            line_height: lh,
-            font_family: fam,
-            font_size: fs,
-            padding: pad,
-            width: bounds.size.width.0,
-            height: bounds.size.height.0,
-        };
-        (paint_metrics, gpu_metrics)
+        }
     }
 
     fn build_and_publish_scene(&self) -> Arc<GpuScene> {
         let bounds = self.bounds.get_untracked();
-        let (_, gpu_metrics) = self.build_metrics(bounds, false);
+        let gpu_metrics = self.build_gpu_metrics(bounds, false);
         let focused = self.focused.get_untracked();
         let comp = self.composition.get_untracked();
         let blink_on = self.cursor_blink_on.get_untracked();
@@ -744,9 +751,10 @@ impl TermState {
             if !state.focused.get() {
                 return;
             }
+            let current_os = try_os().unwrap_or_default();
             let apple = try_apple_keys().unwrap_or(false);
             let opt_as_alt = state.props.macos_option_as_alt.get();
-            for binding in bound_keys(apple, opt_as_alt) {
+            for binding in bindable_keys(current_os, apple, opt_as_alt) {
                 let state = state.clone();
                 on_key_with(
                     binding.stroke,
@@ -1860,7 +1868,7 @@ pub fn GhosttyTerminal(
             let blink_on = s.cursor_blink_on.get();
             let _ = dark();
             let _ = props.theme.get();
-            let (_, gpu_metrics) = s.build_metrics(b, true);
+            let gpu_metrics = s.build_gpu_metrics(b, true);
             let frame = s.frame_for_rev(rev);
             let theme = s.engine.borrow().theme().clone();
             let overlay = GpuOverlay {
@@ -1915,20 +1923,9 @@ pub fn GhosttyTerminal(
                 let blink_on = paint_state.cursor_blink_on.get();
                 let _ = dark();
                 let _ = props.theme.get();
-                let (paint_metrics, gpu_metrics) = paint_state.build_metrics(b, true);
+                let paint_metrics = paint_state.build_paint_metrics(b, true);
                 let frame = paint_state.frame_for_rev(rev);
                 let theme = paint_state.engine.borrow().theme().clone();
-                // Keep SurfaceRegistry synchronized even in Canvas mode so `gpu_packet()` /
-                // C-ABI observers and hybrid embedders always see the latest frame.
-                let gpu_overlay = GpuOverlay {
-                    focused,
-                    composition: comp.as_deref(),
-                    cursor_blink_on: blink_on,
-                    theme: &theme,
-                };
-                let scene = Arc::new(build_gpu_scene(&frame, &gpu_metrics, &gpu_overlay));
-                let _ = publish_scene(paint_state.session_id, scene);
-
                 let paint_overlay = PaintOverlay {
                     focused,
                     composition: comp.as_deref(),
@@ -2086,6 +2083,22 @@ fn build_ime_sink(
         .on_blur(move || s_blur.on_focus_changed(false))
 }
 
+/// Filter [`bound_keys`] against OS-reserved keystrokes (such as `F11` full-screen on
+/// Windows / Linux / HarmonyOS desktop) so `on_key_with` never panics or logs errors on any host.
+fn bindable_keys(
+    current_os: nsh_core::platform::Os,
+    apple: bool,
+    option_as_alt: OptionAsAltMode,
+) -> Vec<BoundKey> {
+    bound_keys(apple, option_as_alt)
+        .into_iter()
+        .filter(|binding| {
+            nsh_core::keymap::Keystroke::parse_with(binding.stroke, apple)
+                .is_ok_and(|parsed| parsed.reserved(current_os).is_none())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2103,6 +2116,36 @@ mod tests {
                     nsh_core::keymap::Keystroke::parse_with(binding.stroke, apple)
                         .unwrap_or_else(|e| panic!("invalid keystroke `{}`: {e}", binding.stroke));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn bindable_keys_exclude_os_reserved_keystrokes() {
+        use nsh_core::platform::Os;
+        for (current_os, apple) in [
+            (Os::MacOs, true),
+            (Os::Ios, true),
+            (Os::Windows, false),
+            (Os::Linux, false),
+            (Os::Android, false),
+            (Os::Web, false),
+        ] {
+            let keys = bindable_keys(current_os, apple, OptionAsAltMode::True);
+            for binding in &keys {
+                let parsed = nsh_core::keymap::Keystroke::parse_with(binding.stroke, apple)
+                    .expect("valid keystroke");
+                assert!(
+                    parsed.reserved(current_os).is_none(),
+                    "`{}` must not be bound on {current_os:?}",
+                    binding.stroke
+                );
+            }
+            if matches!(current_os, Os::Windows | Os::Linux) {
+                assert!(
+                    !keys.iter().any(|b| b.stroke == "f11"),
+                    "F11 is reserved on {current_os:?}"
+                );
             }
         }
     }

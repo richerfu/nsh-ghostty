@@ -292,13 +292,25 @@ impl WgpuTerminalRenderer {
 
         let (target_format, surface_config) = if let Some(ref surf) = surface {
             let caps = surf.get_capabilities(&adapter);
-            let format = caps
-                .formats
-                .iter()
-                .copied()
-                .find(|f| f.is_srgb())
-                .or_else(|| caps.formats.first().copied())
-                .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
+            let format = if info.backend == wgpu::Backend::Gl {
+                // On OpenGL ES / EGL (HarmonyOS Maleoon & Android), prefer non-sRGB Rgba8Unorm
+                // so eglCreateWindowSurface avoids EGL_GL_COLORSPACE_SRGB config mismatches;
+                // our WGSL shaders automatically match via `viewport.w = is_srgb`.
+                caps.formats
+                    .iter()
+                    .copied()
+                    .find(|f| *f == wgpu::TextureFormat::Rgba8Unorm)
+                    .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
+                    .or_else(|| caps.formats.first().copied())
+                    .unwrap_or(wgpu::TextureFormat::Rgba8Unorm)
+            } else {
+                caps.formats
+                    .iter()
+                    .copied()
+                    .find(|f| f.is_srgb())
+                    .or_else(|| caps.formats.first().copied())
+                    .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb)
+            };
             let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
                 wgpu::PresentMode::Mailbox
             } else if caps.present_modes.contains(&wgpu::PresentMode::FifoRelaxed) {

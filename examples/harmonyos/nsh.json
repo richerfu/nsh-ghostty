@@ -1,0 +1,41 @@
+{
+  "name": "nsh-ghostty HarmonyOS",
+  "id": "dev.nshghostty.harmonyos",
+  "version": "0.1.0",
+  "build": 1,
+  "nsh": ">=0.6",
+  "appearance": "system",
+  "window": {
+    "title": "nsh-ghostty HarmonyOS",
+    "defaultSize": {
+      "width": 1024,
+      "height": 720
+    }
+  },
+  "capabilities": {
+    "clipboard": true,
+    "statusBar": true
+  },
+  "rust": "../..",
+  "resolve": {
+    "alias": {
+      "nsh-ghostty": "../../src/index.ts"
+    }
+  },
+  "dependencies": {
+    "nsh-ghostty": {
+      "path": "../.."
+    }
+  },
+  "harmonyos": {
+    "metadata": [
+      {
+        "name": "nsh_ghostty_surface",
+        "value": "nsh-ghostty.surface"
+      }
+    ],
+    "strings": {
+      "ghostty_terminal_title": "nsh-ghostty HarmonyOS Terminal"
+    }
+  }
+}

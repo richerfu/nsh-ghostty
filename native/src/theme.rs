@@ -85,13 +85,7 @@ impl Rgb {
                 (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
             ));
         }
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         if let Ok(vt_rgb) = ghostty_vt::style::RgbColor::parse(s) {
             return Some(Self(vt_rgb.r, vt_rgb.g, vt_rgb.b));
         }

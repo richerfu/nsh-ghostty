@@ -11,7 +11,7 @@
 #
 # Then build nsh-ghostty with:
 #   export GHOSTTY_VT_LIB_DIR="<OUT_DIR>"
-#   cargo check --lib --target aarch64-linux-android --features libghostty-cross
+#   cargo check --lib --target aarch64-linux-android
 
 set -euo pipefail
 
@@ -216,4 +216,4 @@ echo ""
 echo "Next steps for Android (${RUST_TARGET}):"
 echo "  export GHOSTTY_VT_LIB_DIR=\"${OUT_DIR}\""
 echo "  export GHOSTTY_VT_LIB_SHA256=\"${OUT_SHA}\""
-echo "  cargo check --lib --target ${RUST_TARGET} --features libghostty-cross"
+echo "  cargo check --lib --target ${RUST_TARGET}"

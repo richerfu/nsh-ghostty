@@ -1,7 +1,7 @@
 //! GPU pipeline verification tests:
 //! - Platform-agnostic (ALWAYS runs, including `--no-default-features`):
 //!   `GpuScene` compilation, `GHFR` v2 binary packet encode/decode (incl. ligatures,
-//!   Kitty Graphics images, and post-process shaders) + v1 backwards compatibility +
+//!   Kitty Graphics images, and post-process shaders) + strict rejection of obsolete v1 packets +
 //!   fuzz safety, `SurfaceRegistry` + HarmonyOS/native C-ABI roundtrip,
 //!   `TerminalRendererMode`, and ultra-long/massive scrollback O(viewport) bounds.
 //! - Hardware `wgpu` Metal/Vulkan/DX12 (`#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]`):
@@ -17,11 +17,11 @@ use nsh_ghostty::gpu::{
     GLYPH_FLAG_BOLD, GLYPH_FLAG_FAINT, GLYPH_FLAG_ITALIC, GLYPH_FLAG_WIDE, GpuGlyphRun,
     GpuImageLayer, GpuImagePlacement, GpuImageTexture, GpuMetrics, GpuOverlay, GpuScene,
     NATIVE_SURFACE_COMPONENT, PACKET_FLAG_HAS_IMAGES, PACKET_FLAG_HAS_POST_PROCESS,
-    PACKET_FLAG_LIGATURES, PACKET_HEADER_LEN, PACKET_MAGIC, PACKET_VERSION, PACKET_VERSION_V1,
-    POST_PROCESS_CRT_WGSL, QUAD_KIND_CURLY_UNDERLINE, QUAD_KIND_DASHED_UNDERLINE,
-    QUAD_KIND_DOTTED_UNDERLINE, QUAD_KIND_DOUBLE_UNDERLINE, QUAD_KIND_HOLLOW_BORDER,
-    QUAD_KIND_ROUNDED_PILL, QUAD_KIND_SINGLE_UNDERLINE, QUAD_KIND_SOLID_RECT, QuadInstance,
-    SurfaceRegistry, TerminalRendererMode, build_gpu_scene, cabi, decode_packet, encode_packet,
+    PACKET_FLAG_LIGATURES, PACKET_HEADER_LEN, PACKET_MAGIC, PACKET_VERSION, POST_PROCESS_CRT_WGSL,
+    QUAD_KIND_CURLY_UNDERLINE, QUAD_KIND_DASHED_UNDERLINE, QUAD_KIND_DOTTED_UNDERLINE,
+    QUAD_KIND_DOUBLE_UNDERLINE, QUAD_KIND_HOLLOW_BORDER, QUAD_KIND_ROUNDED_PILL,
+    QUAD_KIND_SINGLE_UNDERLINE, QUAD_KIND_SOLID_RECT, QuadInstance, SurfaceRegistry,
+    TerminalRendererMode, build_gpu_scene, cabi, decode_packet, encode_packet,
 };
 use nsh_ghostty::{GhosttyEngine, ImageLayerKind, TerminalTheme, TerminalThemeName};
 
@@ -137,7 +137,7 @@ fn gpu_scene_compiles_all_decorations_overlays_and_respects_viewport_bound() {
 }
 
 #[test]
-fn ghfr_v2_images_ligatures_post_process_and_v1_backwards_compat() {
+fn ghfr_v2_images_ligatures_post_process_and_rejects_v1() {
     let theme = TerminalTheme::from_name(TerminalThemeName::CatppuccinMocha, true);
     let mut eng = GhosttyEngine::new(40, 8, 500, theme.clone());
     eng.feed("\x1b[4:3;58:2::255:80:80mHello -> 中文 🚀\x1b[0m\r\nSecond row".as_bytes());
@@ -194,48 +194,45 @@ fn ghfr_v2_images_ligatures_post_process_and_v1_backwards_compat() {
     }
     assert_eq!(decoded.post_process_wgsl, scene.post_process_wgsl);
 
-    // Explicitly verify GHFR v1 backwards compatibility (hand-crafted v1 wire packet)
-    let v1_quad = QuadInstance {
+    // Explicitly verify obsolete GHFR v1 wire packets are rejected cleanly
+    let sample_quad = QuadInstance {
         rect: [8.0, 8.0, 64.0, 18.0],
         color: [0.1, 0.5, 0.9, 1.0],
         kind: QUAD_KIND_SOLID_RECT,
         params: [0.0; 3],
     };
-    let v1_text = "v1-compat";
-    let mut v1 = Vec::new();
-    v1.extend_from_slice(&PACKET_MAGIC);
-    v1.extend_from_slice(&PACKET_VERSION_V1.to_le_bytes());
-    v1.extend_from_slice(&0u16.to_le_bytes());
-    v1.extend_from_slice(&99u64.to_le_bytes()); // revision
-    v1.extend_from_slice(&80u16.to_le_bytes()); // cols
-    v1.extend_from_slice(&24u16.to_le_bytes()); // rows
+    let obsolete_text = "obsolete-v1";
+    let mut obsolete_v1 = Vec::new();
+    obsolete_v1.extend_from_slice(&PACKET_MAGIC);
+    obsolete_v1.extend_from_slice(&1u16.to_le_bytes()); // obsolete version 1
+    obsolete_v1.extend_from_slice(&0u16.to_le_bytes());
+    obsolete_v1.extend_from_slice(&99u64.to_le_bytes()); // revision
+    obsolete_v1.extend_from_slice(&80u16.to_le_bytes()); // cols
+    obsolete_v1.extend_from_slice(&24u16.to_le_bytes()); // rows
     for f in [656.0f32, 448.0, 8.0, 18.0, 8.0, 0.1, 0.1, 0.1, 1.0] {
-        v1.extend_from_slice(&f.to_le_bytes());
+        obsolete_v1.extend_from_slice(&f.to_le_bytes());
     }
-    v1.extend_from_slice(&1u32.to_le_bytes()); // quad_count
-    v1.extend_from_slice(&1u32.to_le_bytes()); // glyph_run_count
-    assert_eq!(v1.len(), PACKET_HEADER_LEN);
-    v1.extend_from_slice(&v1_quad.to_le_bytes());
+    obsolete_v1.extend_from_slice(&1u32.to_le_bytes()); // quad_count
+    obsolete_v1.extend_from_slice(&1u32.to_le_bytes()); // glyph_run_count
+    assert_eq!(obsolete_v1.len(), PACKET_HEADER_LEN);
+    obsolete_v1.extend_from_slice(&sample_quad.to_le_bytes());
     // Glyph run
-    v1.extend_from_slice(&0u16.to_le_bytes()); // col
-    v1.extend_from_slice(&0u16.to_le_bytes()); // row
-    v1.extend_from_slice(&8.0f32.to_le_bytes()); // x
-    v1.extend_from_slice(&8.0f32.to_le_bytes()); // y
+    obsolete_v1.extend_from_slice(&0u16.to_le_bytes()); // col
+    obsolete_v1.extend_from_slice(&0u16.to_le_bytes()); // row
+    obsolete_v1.extend_from_slice(&8.0f32.to_le_bytes()); // x
+    obsolete_v1.extend_from_slice(&8.0f32.to_le_bytes()); // y
     for c in [1.0f32, 1.0, 1.0, 1.0] {
-        v1.extend_from_slice(&c.to_le_bytes());
+        obsolete_v1.extend_from_slice(&c.to_le_bytes());
     }
-    v1.extend_from_slice(&0u32.to_le_bytes()); // flags
-    v1.extend_from_slice(&(v1_text.len() as u32).to_le_bytes());
-    v1.extend_from_slice(v1_text.as_bytes());
+    obsolete_v1.extend_from_slice(&0u32.to_le_bytes()); // flags
+    obsolete_v1.extend_from_slice(&(obsolete_text.len() as u32).to_le_bytes());
+    obsolete_v1.extend_from_slice(obsolete_text.as_bytes());
 
-    let decoded_v1 = decode_packet(&v1).expect("GHFR v1 packet must still decode cleanly");
-    assert_eq!(decoded_v1.revision, 99);
-    assert_eq!(decoded_v1.quads, vec![v1_quad]);
-    assert_eq!(decoded_v1.glyph_runs.len(), 1);
-    assert_eq!(decoded_v1.glyph_runs[0].text, v1_text);
-    assert!(decoded_v1.ligatures);
-    assert!(decoded_v1.images.is_empty());
-    assert!(decoded_v1.post_process_wgsl.is_none());
+    let v1_err = decode_packet(&obsolete_v1).expect_err("obsolete GHFR v1 packet must be rejected");
+    assert!(
+        v1_err.contains("unsupported GHFR packet version 1 (expected 2)"),
+        "unexpected v1 error: {v1_err}"
+    );
 
     // Truncation at every prefix length of v2 packet must return Err and never panic
     for cut in 0..packet.len() {
@@ -288,7 +285,7 @@ fn ghfr_v2_images_ligatures_post_process_and_v1_backwards_compat() {
         padding: 8.0,
         clear_color: [0.0, 0.0, 0.0, 1.0],
         ligatures: true,
-        quads: vec![v1_quad],
+        quads: vec![sample_quad],
         glyph_runs: vec![GpuGlyphRun {
             col: 0,
             row: 0,

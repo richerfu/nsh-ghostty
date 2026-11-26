@@ -11,35 +11,17 @@ use unicode_width::UnicodeWidthChar;
 use crate::input::{TermMouseButton, encode_key_legacy};
 use crate::theme::{Rgb, TerminalTheme};
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 use crate::input::apple_line_editing_bytes;
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     cell::{Cell as StdCell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 use ghostty_vt::{
     Event as VtEvent, RenderState, Terminal, TerminalOptions, fmt, focus,
     key::{self, KittyKeyFlags},
@@ -61,13 +43,7 @@ use ghostty_vt::{
     },
 };
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 use crate::input::{build_ghostty_key_event, to_ghostty_mods};
 
 /// Visual shape of the terminal cursor.
@@ -471,14 +447,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    ),
-    test
-))]
+#[cfg(any(target_arch = "wasm32", test))]
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity((input.len() * 3) / 4);
     let mut vals = [0u8; 4];
@@ -828,13 +797,7 @@ fn is_file_path_with_line(token: &str) -> bool {
 // Native implementation backed by `libghostty-vt`
 // ---------------------------------------------------------------------------
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 struct HoldCapture {
     held: bool,
     theme: TerminalTheme,
@@ -844,13 +807,7 @@ struct HoldCapture {
     captured_frame: Option<TerminalFrame>,
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 impl HoldCapture {
     fn new(theme: TerminalTheme) -> Self {
         Self {
@@ -864,15 +821,10 @@ impl HoldCapture {
     }
 }
 
-/// High-performance terminal engine backed by Ghostty's `libghostty-vt` on native
-/// targets and a pure-Rust fallback on `wasm32`.
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+/// High-performance terminal engine backed by Ghostty's `libghostty-vt` on all native
+/// targets (macOS, iOS, Windows, Linux, HarmonyOS, Android), with a pure-Rust `wasm32`
+/// crate implementation (Web JS uses official `ghostty-vt.wasm`).
+#[cfg(not(target_arch = "wasm32"))]
 pub struct GhosttyEngine {
     term: Terminal,
     render_state: RenderState,
@@ -909,13 +861,7 @@ pub struct GhosttyEngine {
     held_frame: Option<TerminalFrame>,
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn to_vt_rgb(c: Rgb) -> RgbColor {
     RgbColor {
         r: c.0,
@@ -924,24 +870,12 @@ fn to_vt_rgb(c: Rgb) -> RgbColor {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn from_vt_rgb(c: RgbColor) -> Rgb {
     Rgb(c.r, c.g, c.b)
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn to_vt_cursor_style(style: GhosttyCursorStyle) -> VtCursorStyle {
     match style {
         GhosttyCursorStyle::Block => VtCursorStyle::Block,
@@ -951,13 +885,7 @@ fn to_vt_cursor_style(style: GhosttyCursorStyle) -> VtCursorStyle {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn from_vt_cursor_style(style: CursorVisualStyle) -> GhosttyCursorStyle {
     match style {
         CursorVisualStyle::Block => GhosttyCursorStyle::Block,
@@ -968,13 +896,7 @@ fn from_vt_cursor_style(style: CursorVisualStyle) -> GhosttyCursorStyle {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn from_vt_underline(u: Underline) -> UnderlineKind {
     match u {
         Underline::None => UnderlineKind::None,
@@ -987,13 +909,7 @@ fn from_vt_underline(u: Underline) -> UnderlineKind {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn from_vt_semantic_prompt(sp: RowSemanticPrompt) -> SemanticPromptKind {
     match sp {
         RowSemanticPrompt::None => SemanticPromptKind::None,
@@ -1002,13 +918,7 @@ fn from_vt_semantic_prompt(sp: RowSemanticPrompt) -> SemanticPromptKind {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn from_vt_image_layer(layer: ImageLayer) -> ImageLayerKind {
     match layer {
         ImageLayer::BelowBackground => ImageLayerKind::BelowBackground,
@@ -1017,13 +927,7 @@ fn from_vt_image_layer(layer: ImageLayer) -> ImageLayerKind {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn ensure_kitty_png_decoder() {
     thread_local! {
         static INSTALLED: StdCell<bool> = const { StdCell::new(false) };
@@ -1036,13 +940,7 @@ fn ensure_kitty_png_decoder() {
     });
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn decode_kitty_image_rgba(
     id: u32,
     generation: u64,
@@ -1118,13 +1016,7 @@ fn decode_kitty_image_rgba(
     })
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn to_vt_option_as_alt(mode: OptionAsAltMode) -> key::OptionAsAlt {
     match mode {
         OptionAsAltMode::False => key::OptionAsAlt::False,
@@ -1134,25 +1026,13 @@ fn to_vt_option_as_alt(mode: OptionAsAltMode) -> key::OptionAsAlt {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn is_dark_bg(bg: Rgb) -> bool {
     let luma = (bg.0 as u32 * 299 + bg.1 as u32 * 587 + bg.2 as u32 * 114) / 1000;
     luma < 128
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn scrollback_byte_budget(max_lines: usize) -> usize {
     if max_lines == 0 {
         0
@@ -1165,13 +1045,7 @@ fn scrollback_byte_budget(max_lines: usize) -> usize {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn apply_theme_to_terminal(term: &mut Terminal, theme: &TerminalTheme) {
     let _ = term.set_default_fg_color(Some(to_vt_rgb(theme.foreground)));
     let _ = term.set_default_bg_color(Some(to_vt_rgb(theme.background)));
@@ -1185,13 +1059,7 @@ fn apply_theme_to_terminal(term: &mut Terminal, theme: &TerminalTheme) {
     }));
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn install_render_hold_cb(term: &mut Terminal, hold: Rc<RefCell<HoldCapture>>) {
     term.set_render_hold(Some(Box::new(move |t, held| {
         let mut guard = hold.borrow_mut();
@@ -1331,13 +1199,7 @@ fn install_render_hold_cb(term: &mut Terminal, hold: Rc<RefCell<HoldCapture>>) {
     })));
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 impl GhosttyEngine {
     /// Create a new Ghostty terminal engine with `cols` × `rows`, retaining up
     /// to `max_scrollback_lines` scrollback lines and initialized with `theme`.
@@ -2778,13 +2640,7 @@ impl GhosttyEngine {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_style_color(color: StyleColor, palette: &[Rgb; 256]) -> Option<Rgb> {
     match color {
         StyleColor::None => None,
@@ -2793,13 +2649,7 @@ fn resolve_style_color(color: StyleColor, palette: &[Rgb; 256]) -> Option<Rgb> {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn push_bg_span(bgs: &mut Vec<BgSpan>, col: u16, cols: u16, color: Rgb) {
     if let Some(last) = bgs.last_mut()
         && last.col.saturating_add(last.cols) == col
@@ -2811,13 +2661,7 @@ fn push_bg_span(bgs: &mut Vec<BgSpan>, col: u16, cols: u16, color: Rgb) {
     bgs.push(BgSpan { col, cols, color });
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn extract_row(
     row: &render::RowIteration<'_>,
     cell_iter: &mut CellIterator,
@@ -2999,13 +2843,7 @@ fn extract_row(
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn blank_frame(
     cols: u16,
     rows: u16,
@@ -3050,36 +2888,18 @@ fn blank_frame(
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Rust `wasm32` fallback implementation
+// Pure-Rust `wasm32` crate implementation (Web JS uses `ghostty-vt.wasm`)
 // ---------------------------------------------------------------------------
 
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-))]
+#[cfg(target_arch = "wasm32")]
 use std::collections::BTreeMap;
 
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-))]
+#[cfg(target_arch = "wasm32")]
 use nsh_base::{TerminalColor, TerminalEmulator, TerminalSize, VtEmulator};
 
-/// Pure-Rust fallback engine matching the exact native [`GhosttyEngine`] API
-/// on `wasm32` and default HarmonyOS/Android builds.
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-))]
+/// Pure-Rust `wasm32` engine matching the native [`GhosttyEngine`] API so
+/// `nsh --target web` can link the crate (Web JS uses official `ghostty-vt.wasm`).
+#[cfg(target_arch = "wasm32")]
 pub struct GhosttyEngine {
     emu: VtEmulator,
     cols: u16,
@@ -3114,15 +2934,9 @@ pub struct GhosttyEngine {
     last_frame: Option<TerminalFrame>,
 }
 
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-))]
+#[cfg(target_arch = "wasm32")]
 impl GhosttyEngine {
-    /// Create a new pure-Rust fallback terminal engine.
+    /// Create a new `wasm32` terminal engine.
     pub fn new(cols: u16, rows: u16, max_scrollback_lines: usize, theme: TerminalTheme) -> Self {
         let cols = cols.max(1);
         let rows = rows.max(1);
@@ -3506,7 +3320,7 @@ impl GhosttyEngine {
         self.pwd.clone()
     }
 
-    /// Whether alternate screen is active (fallback always reports false).
+    /// Whether alternate screen is active (always `false` on `wasm32`).
     pub fn is_alternate_screen(&self) -> bool {
         false
     }
@@ -3911,7 +3725,7 @@ impl GhosttyEngine {
         Some(out.join("\n"))
     }
 
-    /// Hyperlink lookup (OSC 8 unsupported on fallback; use [`Self::detect_link_at`]).
+    /// Hyperlink lookup (OSC 8 unsupported on `wasm32`; use [`Self::detect_link_at`]).
     pub fn hyperlink_at(&self, _col: u16, _row: u16) -> Option<String> {
         None
     }
@@ -3996,7 +3810,7 @@ impl GhosttyEngine {
         )
     }
 
-    /// Encode mouse button (no-op on wasm32 fallback).
+    /// Encode mouse button (no-op on `wasm32`).
     #[allow(clippy::too_many_arguments)]
     pub fn encode_mouse_button(
         &mut self,
@@ -4011,7 +3825,7 @@ impl GhosttyEngine {
         Vec::new()
     }
 
-    /// Encode mouse motion (no-op on wasm32 fallback).
+    /// Encode mouse motion (no-op on `wasm32`).
     pub fn encode_mouse_motion(
         &mut self,
         _button: Option<TermMouseButton>,
@@ -4024,7 +3838,7 @@ impl GhosttyEngine {
         Vec::new()
     }
 
-    /// Encode focus event (no-op on wasm32 fallback).
+    /// Encode focus event (no-op on `wasm32`).
     pub fn encode_focus(&self, _focused: bool) -> Vec<u8> {
         Vec::new()
     }
@@ -4039,7 +3853,7 @@ impl GhosttyEngine {
         }
     }
 
-    /// Build render frame from wasm32 fallback emulator.
+    /// Build render frame on `wasm32`.
     pub fn frame(&mut self) -> TerminalFrame {
         let sb = self.scrollbar();
         let start = sb.offset as usize;

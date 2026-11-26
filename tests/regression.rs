@@ -1243,11 +1243,13 @@ fn osc52_clipboard_read_gating_base64_reply_and_session_capabilities() {
 fn ghostty_pty_spawns_shell_and_streams_output_non_blocking() {
     use std::time::{Duration, Instant};
 
+    // Hold the slave open on `read` until `pty.kill()` so macOS XNU BSD PTYs never
+    // flush unread output when a short-lived child closes the slave immediately.
     let mut pty = nsh_ghostty::GhosttyPty::spawn(
         "/bin/sh".to_owned(),
         vec![
             "-c".to_owned(),
-            "printf 'GHOSTTY_PTY_INTEGRATION_OK\\n'".to_owned(),
+            "printf 'GHOSTTY_PTY_INTEGRATION_OK\\n'; read _".to_owned(),
         ],
         80,
         24,

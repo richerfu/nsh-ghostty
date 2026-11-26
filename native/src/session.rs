@@ -404,25 +404,13 @@ pub struct Ghostty;
 
 #[module]
 impl Ghostty {
-    /// Return the active VT emulation backend identifier (`"libghostty-vt"` on native/cross builds, `"vte-fallback"` on pure-Rust fallback builds).
+    /// Return the active VT emulation backend identifier (`"libghostty-vt"` on all native targets, `"vte-fallback"` on `wasm32`).
     pub fn backend() -> String {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             "libghostty-vt".to_owned()
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             "vte-fallback".to_owned()
         }
@@ -435,27 +423,15 @@ impl Ghostty {
             .unwrap_or_else(|| "canvas-fallback".to_owned())
     }
 
-    /// Return the linked `libghostty-vt` version string on native platforms, or `"vte-fallback"` when using the pure-Rust VT fallback.
+    /// Return the linked `libghostty-vt` version string on all native targets, or `"vte-fallback"` on `wasm32`.
     pub fn version() -> String {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             ghostty_vt::build_info::version_string()
                 .unwrap_or_else(|_| ghostty_vt::build_info::pinned_version())
                 .to_owned()
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             "vte-fallback".to_owned()
         }
@@ -480,23 +456,11 @@ impl Ghostty {
 
     /// Check whether `text` is safe to paste without injecting newlines or breaking out of bracketed paste mode.
     pub fn is_paste_safe(text: String) -> bool {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             ghostty_vt::paste::is_safe(&text)
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             !text.contains('\n') && !text.contains("\x1b[201~")
         }
@@ -508,13 +472,7 @@ impl Ghostty {
         if trimmed.is_empty() {
             return None;
         }
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         if let Ok(c) = ghostty_vt::style::RgbColor::parse(trimmed) {
             return Some(Rgb(c.r, c.g, c.b).to_hex());
         }
@@ -523,25 +481,13 @@ impl Ghostty {
 
     /// Return the filesystem directory containing Ghostty's bundled `xterm-ghostty` terminfo database, if available.
     pub fn terminfo_dir() -> Option<String> {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             ghostty_vt::terminfo::dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned())
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             None
         }
@@ -549,25 +495,13 @@ impl Ghostty {
 
     /// Return the filesystem directory containing Ghostty's bundled shell integration scripts, if available.
     pub fn shell_integration_dir() -> Option<String> {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             ghostty_vt::shell_integration::resources_dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned())
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             None
         }
@@ -628,27 +562,12 @@ impl GhosttyPty {
             cmd.cwd(dir);
         }
         cmd.env("COLORTERM", "truecolor");
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
         if let Ok(terminfo) = ghostty_vt::terminfo::dir() {
             cmd.env("TERM", ghostty_vt::terminfo::TERM);
             cmd.env("TERMINFO", terminfo);
         } else {
             cmd.env("TERM", "xterm-256color");
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
-        cmd.env("TERM", "xterm-256color");
 
         // Acquire master reader/writer and start the background reader thread BEFORE spawning the
         // child process so short-lived children on macOS/BSD PTYs never close the slave before
@@ -778,21 +697,9 @@ mod tests {
     #[test]
     fn ghostty_module_diagnostics_and_utilities() {
         let backend = Ghostty::backend();
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(backend, "libghostty-vt");
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         assert_eq!(backend, "vte-fallback");
 
         assert!(!Ghostty::version().is_empty());
@@ -830,13 +737,7 @@ mod tests {
         );
         assert_eq!(Ghostty::parse_color("   ".to_owned()), None);
 
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             assert!(Ghostty::terminfo_dir().is_some());
             assert!(Ghostty::shell_integration_dir().is_some());
@@ -1009,38 +910,59 @@ mod tests {
     #[cfg(all(feature = "pty", unix))]
     #[test]
     fn ghostty_pty_roundtrip_nonblocking() {
-        let mut pty = GhosttyPty::spawn(
-            "/bin/sh".to_owned(),
-            vec!["-c".to_owned(), "printf 'pty-hello-world\\n'".to_owned()],
-            80,
-            24,
-            None,
-        )
-        .expect("spawn /bin/sh");
+        // `portable-pty 0.9.0` invokes `close_random_fds()` (which allocates via
+        // `read_dir("/dev/fd")`) inside `pre_exec` after `fork()`, which can occasionally
+        // deadlock the forked child on macOS while parallel `wgpu`/Metal unit tests hold
+        // libmalloc locks. Retry once if the child produces zero output within 1.5s.
+        let mut last_output = String::new();
+        for attempt in 0..2 {
+            // Keep the slave side open on `read` until after the master drains output so
+            // macOS XNU BSD PTYs never flush unread buffered output on immediate slave close.
+            let mut pty = GhosttyPty::spawn(
+                "/bin/sh".to_owned(),
+                vec![
+                    "-c".to_owned(),
+                    "printf 'pty-hello-world\\n'; read line; printf 'echo:%s\\n' \"$line\""
+                        .to_owned(),
+                ],
+                80,
+                24,
+                None,
+            )
+            .expect("spawn /bin/sh");
 
-        pty.resize(100, 30);
+            pty.resize(100, 30);
 
-        let mut collected = Vec::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            let chunk = pty.read();
-            if !chunk.is_empty() {
-                collected.extend_from_slice(&chunk);
-                if String::from_utf8_lossy(&collected).contains("pty-hello-world") {
-                    break;
+            let timeout_ms = if attempt == 0 { 1500 } else { 5000 };
+            let mut collected = Vec::new();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+            let mut sent_reply = false;
+            while std::time::Instant::now() < deadline {
+                let chunk = pty.read();
+                if !chunk.is_empty() {
+                    collected.extend_from_slice(&chunk);
+                    let text = String::from_utf8_lossy(&collected);
+                    if !sent_reply && text.contains("pty-hello-world") {
+                        sent_reply = true;
+                        pty.write(b"ping\n".to_vec());
+                    }
+                    if text.contains("echo:ping") {
+                        break;
+                    }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            // Wait for the background PTY reader thread to flush buffered kernel output
-            // even if the short-lived child process has already exited.
-            std::thread::sleep(std::time::Duration::from_millis(10));
+
+            let output = String::from_utf8_lossy(&collected).into_owned();
+            pty.kill();
+            assert!(!pty.is_alive());
+
+            if output.contains("pty-hello-world") && output.contains("echo:ping") {
+                return;
+            }
+            last_output = output;
         }
 
-        let output = String::from_utf8_lossy(&collected);
-        assert!(
-            output.contains("pty-hello-world"),
-            "unexpected PTY output: {output:?}"
-        );
-        pty.kill();
-        assert!(!pty.is_alive());
+        panic!("unexpected PTY output after retry: {last_output:?}");
     }
 }

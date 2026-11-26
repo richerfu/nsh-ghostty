@@ -1,5 +1,5 @@
 {
-  "description": "nsh-ghostty WeChat Mini-Program GPU Terminal Demo (GHFR WebGL 2 + Canvas 2D Fallback)",
+  "description": "nsh-ghostty WeChat Mini-Program GPU Terminal Demo (GHFR v2 WebGL 2)",
   "packOptions": {
     "ignore": []
   },

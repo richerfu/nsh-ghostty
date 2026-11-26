@@ -2,7 +2,7 @@
  * Pure-TypeScript WebGL 2 instanced GPU terminal renderer.
  *
  * Uses the exact same GLSL ES 3.00 shaders as `native/src/gpu/shaders.rs` and consumes binary
- * `GHFR` v1 & v2 packets decoded by `decodeGpuFramePacket` (uploading `scene.quadBytes` directly
+ * `GHFR` v2 packets decoded by `decodeGpuFramePacket` (uploading `scene.quadBytes` directly
  * to the GPU instance VBO with zero JS object marshaling!):
  * - **Pass 1**: Instanced quads (backgrounds, highlights, analytic underlines, cursor, scrollbar).
  * - **Pass 2**: Instanced dual-mode glyphs (alpha-tinted text + full-color RGBA Color Emoji).
@@ -261,58 +261,20 @@ void main() {
 }
 `;
 
-/** Minimal duck-typed 2D canvas context interface (works in browsers and Mini-Programs). */
+/** Minimal duck-typed offscreen 2D canvas context interface for WebGL 2 glyph atlas rasterization. */
 export interface Canvas2DContextLike {
   font: string;
   fillStyle: string;
-  strokeStyle?: string;
-  lineWidth?: number;
-  globalAlpha?: number;
   textAlign: string;
   textBaseline: string;
   clearRect(x: number, y: number, w: number, h: number): void;
-  fillRect?(x: number, y: number, w: number, h: number): void;
-  strokeRect?(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number): void;
-  measureText?(text: string): { width: number };
-  beginPath?(): void;
-  moveTo?(x: number, y: number): void;
-  lineTo?(x: number, y: number): void;
-  quadraticCurveTo?(cpx: number, cpy: number, x: number, y: number): void;
-  arc?(x: number, y: number, r: number, startAngle: number, endAngle: number): void;
-  closePath?(): void;
-  stroke?(): void;
-  fill?(): void;
-  save?(): void;
-  restore?(): void;
-  scale?(x: number, y: number): void;
-  setLineDash?(segments: number[]): void;
   getImageData?(
     sx: number,
     sy: number,
     sw: number,
     sh: number,
   ): { data: Uint8ClampedArray | Uint8Array; width: number; height: number };
-  createImageData?(
-    sw: number,
-    sh: number,
-  ): { data: Uint8ClampedArray | Uint8Array; width: number; height: number };
-  putImageData?(
-    imageData: { data: Uint8ClampedArray | Uint8Array; width: number; height: number },
-    dx: number,
-    dy: number,
-  ): void;
-  drawImage?(
-    image: unknown,
-    sx: number,
-    sy: number,
-    sw: number,
-    sh: number,
-    dx: number,
-    dy: number,
-    dw: number,
-    dh: number,
-  ): void;
 }
 
 /** Minimal duck-typed offscreen 2D canvas interface (`OffscreenCanvas`, `wx.createOffscreenCanvas`, etc.). */
@@ -322,7 +284,7 @@ export interface Offscreen2DCanvasLike {
   getContext(type: "2d"): Canvas2DContextLike | null;
 }
 
-/** Factory creating a 2D offscreen canvas of `(width, height)` pixels for glyph/image staging. */
+/** Factory creating a 2D offscreen canvas of `(width, height)` pixels for WebGL 2 glyph atlas rasterization. */
 export type Offscreen2DCanvasFactory = (width: number, height: number) => Offscreen2DCanvasLike;
 
 /** Minimal duck-typed WebGL 2 context interface (zero DOM lib dependency). */
@@ -785,7 +747,7 @@ export class WebGL2TerminalRenderer {
     this.devicePixelRatio = Math.max(0.5, Math.min(4, dpr));
   }
 
-  /** Decode and render a binary `GHFR` v1 or v2 packet in one step. */
+  /** Decode and render a binary `GHFR` v2 packet in one step. */
   renderPacket(packetBytes: Uint8Array): WebGL2RenderStats {
     const scene = decodeGpuFramePacket(packetBytes);
     return this.renderScene(scene);

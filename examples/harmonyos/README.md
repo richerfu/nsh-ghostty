@@ -29,8 +29,9 @@ A real-device [Native Shell (NSH 0.7+)](https://github.com/longbridge/nsh) Harmo
    ```sh
    rustup target add aarch64-unknown-linux-ohos
    ```
-2. **DevEco Studio** (or OpenHarmony NDK API 20+ with `OHOS_NDK_HOME` and `hdc` / `hvigorw` / `ohpm`).
-3. **`nsh-platform-harmonyos`**:
+2. **Zig `0.17.x`** (to cross-compile official `libghostty-vt 1.0.1` into `libghostty-vt.a` via `scripts/build-libghostty-ohos.sh`).
+3. **DevEco Studio** (or OpenHarmony NDK API 20+ with `OHOS_NDK_HOME` and `hdc` / `hvigorw` / `ohpm`).
+4. **`nsh-platform-harmonyos`**:
    - Via NSH: `nsh add github:huacnlee/nsh-platform-harmonyos`
    - Or put a locally built `nsh-platform-harmonyos` binary on `PATH` (and optionally set `NSH_HARMONYOS_SOURCE=/path/to/nsh-platform-harmonyos`).
 
@@ -38,21 +39,18 @@ A real-device [Native Shell (NSH 0.7+)](https://github.com/longbridge/nsh) Harmo
 
 ## Running & Signing on a Real HarmonyOS Device
 
-### 1. Generate the DevEco project & native library (`libnsh_platform_harmonyos.so`)
+### 1. Cross-compile official `libghostty-vt 1.0.1` & package the DevEco project
+
+HarmonyOS always builds directly against official **`libghostty-vt 1.0.1`** (SIMD parser + native Kitty Graphics PNG decode + Ghostty OSC 133):
 
 ```sh
-# From the repository root (zero-Zig pure-Rust VT default):
-nsh package examples/harmonyos --target harmonyos --arch arm64 --release --no-hap -o examples/harmonyos/.nsh/harmonyos/project
-```
-
-#### Optional: Link Official Cross-Compiled `libghostty-vt 1.0.1` (SIMD + Native Kitty PNG)
-
-If Zig `0.17.x` is installed, you can cross-compile official `libghostty-vt 1.0.1` for `aarch64-linux-musl` (HarmonyOS) and link it via `--features libghostty-cross`:
-
-```sh
+# 1a. Cross-compile libghostty-vt.a for HarmonyOS (aarch64-linux-musl)
 ./scripts/build-libghostty-ohos.sh --out target/libghostty-vt-ohos-arm64
 export GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64"
-cargo check --lib --target aarch64-unknown-linux-ohos --features libghostty-cross
+
+# 1b. Verify Rust OHOS compilation or generate the DevEco project + libnsh_platform_harmonyos.so
+cargo check --lib --target aarch64-unknown-linux-ohos
+nsh package examples/harmonyos --target harmonyos --arch arm64 --release --no-hap -o examples/harmonyos/.nsh/harmonyos/project
 ```
 
 ### 2. Wire the 120 FPS HarmonyOS `XComponent` GPU Surface (`Maleoon` / `wgpu-gles`)
@@ -61,8 +59,6 @@ cargo check --lib --target aarch64-unknown-linux-ohos --features libghostty-cros
 node platforms/harmonyos/wire-gpu-surface.mjs \
   --project examples/harmonyos/.nsh/harmonyos/project
 ```
-
-(Or use the local convenience wrapper `node examples/harmonyos/scripts/wire-gpu-surface.mjs`.)
 
 > **HarmonyOS 120Hz Display Note**: On HarmonyOS PC / tablets with LTPO displays (e.g., HUAWEI MateBook Pro), **Settings → Display & Brightness → Screen Refresh Rate** defaults to **Smart (`智能`, `xmlModeId = -1`)**, where `render_service/hgm` enforces `LTPO-DEFAULT PACKAGES 60` on unlisted third-party bundle IDs. Switch to **High (`高 · 120Hz`, `xmlModeId = 2`)** to benchmark full 120Hz hardware VSync (`8.33 ms/frame`).
 
@@ -106,7 +102,7 @@ nsh test examples/harmonyos --target harmonyos --device <DEVICE_ID>
 
 ## Verified Real-Device Benchmarks (HUAWEI MateBook Pro · Maleoon 916 · 120Hz)
 
-Measured on **HUAWEI MateBook Pro (`HAD-W32`, HarmonyOS `7.0.0.115` API 26, Kirin X90, HUAWEI Maleoon 916 OpenGL ES 3.2, `3120×2080@120Hz`, scale `1.9`)** with NSH `0.7.0`, `platforms/harmonyos/` (`harmony-xcomponent-wgpu`), and official cross-compiled `libghostty-vt 1.0.1` (`--features libghostty-cross`):
+Measured on **HUAWEI MateBook Pro (`HAD-W32`, HarmonyOS `7.0.0.115` API 26, Kirin X90, HUAWEI Maleoon 916 OpenGL ES 3.2, `3120×2080@120Hz`, scale `1.9`)** with NSH `0.7.0`, `platforms/harmonyos/` (`harmony-xcomponent-wgpu`), and official cross-compiled `libghostty-vt 1.0.1`:
 
 | Metric | Measured Result |
 | --- | --- |

@@ -6,7 +6,7 @@
 //! metadata feed:
 //! - native `wgpu` Metal / Vulkan / Direct3D 12 / OpenGL ES (`wgpu_renderer.rs`)
 //! - HarmonyOS `XComponent` OpenGL ES 3.0 / Vulkan (`cabi.rs` + `registry.rs`)
-//! - Browser & Mini-Program WebGL 2 / Canvas 2D (`src/gpu/packet.ts`, `webgl2.ts`, `miniprogram.ts`)
+//! - Browser & Mini-Program WebGL 2 (`src/gpu/packet.ts`, `webgl2.ts`, `miniprogram.ts`)
 
 use std::sync::Arc;
 

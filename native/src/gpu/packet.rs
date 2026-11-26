@@ -1,14 +1,13 @@
-//! Zero-JSON compact binary wire protocol (`GHFR` v2, backwards-compatible with v1) for
-//! [`GpuScene`] frames.
+//! Zero-JSON compact binary wire protocol (`GHFR` v2) for [`GpuScene`] frames.
 //!
 //! Designed for zero-copy GPU instance upload across Rust `wgpu`, HarmonyOS C-API / ArkTS GLES 3,
 //! and JavaScript / Mini-Program WebGL 2 (`src/gpu/packet.ts`).
 //!
-//! ## Wire Layout (Little-Endian, Version 2; v1 decoded transparently)
+//! ## Wire Layout (Little-Endian, Version 2)
 //!
 //! - **Header (64 bytes)**:
 //!   - `0..4`   `magic`: `b"GHFR"`
-//!   - `4..6`   `version`: `u16` (`1` or `2`; encoder emits `2`)
+//!   - `4..6`   `version`: `u16` (`2`)
 //!   - `6..8`   `flags`: `u16` (`PACKET_FLAG_LIGATURES`, `PACKET_FLAG_HAS_IMAGES`, `PACKET_FLAG_HAS_POST_PROCESS`)
 //!   - `8..16`  `revision`: `u64`
 //!   - `16..18` `cols`: `u16`
@@ -26,13 +25,13 @@
 //! - **Packed Glyph Runs (`glyph_run_count` entries)**:
 //!   - `col: u16`, `row: u16`, `x: f32`, `y: f32`, `color: [f32; 4]`, `flags: u32`,
 //!     `text_byte_len: u32`, followed by `text_byte_len` UTF-8 bytes.
-//! - **Optional Image Section (v2 only, present iff `flags & PACKET_FLAG_HAS_IMAGES != 0`)**:
+//! - **Optional Image Section (present iff `flags & PACKET_FLAG_HAS_IMAGES != 0`)**:
 //!   - `texture_count: u32`, `placement_count: u32`
 //!   - `texture_count` textures: `id: u32`, `generation: u64`, `width: u32`, `height: u32`,
 //!     `rgba_len: u32` (`== width * height * 4`), followed by `rgba_len` RGBA8 bytes.
 //!   - `placement_count` placements (52 bytes each): `image_id: u32`, `image_generation: u64`,
 //!     `rect: [f32; 4]`, `uv_rect: [f32; 4]`, `layer: u8`, `pad: [u8; 3]`, `z_index: i32`.
-//! - **Optional Post-Process Section (v2 only, present iff `flags & PACKET_FLAG_HAS_POST_PROCESS != 0`)**:
+//! - **Optional Post-Process Section (present iff `flags & PACKET_FLAG_HAS_POST_PROCESS != 0`)**:
 //!   - `wgsl_byte_len: u32`, followed by `wgsl_byte_len` UTF-8 WGSL snippet bytes.
 
 use std::sync::Arc;
@@ -44,10 +43,7 @@ use super::scene::{
 /// Four-byte magic prefix identifying a Ghostty GPU frame packet.
 pub const PACKET_MAGIC: [u8; 4] = *b"GHFR";
 
-/// Legacy `GHFR` v1 protocol version (accepted by [`decode_packet`] for backwards compatibility).
-pub const PACKET_VERSION_V1: u16 = 1;
-
-/// Current binary wire protocol version (`2`, adding Kitty Graphics images, ligatures flag, and
+/// Binary wire protocol version (`2`, supporting Kitty Graphics images, ligatures flag, and
 /// optional post-process shader payload while staying zero-overhead for text-only frames).
 pub const PACKET_VERSION: u16 = 2;
 
@@ -81,7 +77,7 @@ const MAX_POST_PROCESS_WGSL_BYTES: usize = 256 * 1024;
 /// Encode a [`GpuScene`] into a compact little-endian `GHFR` v2 binary packet.
 ///
 /// Text-only frames without Kitty Graphics images or custom post-processing emit zero extra
-/// trailing sections, keeping 120Hz frame wire size identical to `GHFR` v1.
+/// trailing sections to keep 120Hz frame wire size minimal.
 pub fn encode_packet(scene: &GpuScene) -> Vec<u8> {
     let has_images = !scene.images.is_empty() || !scene.image_textures.is_empty();
     let post_wgsl = scene
@@ -212,7 +208,7 @@ pub fn encode_packet(scene: &GpuScene) -> Vec<u8> {
     out
 }
 
-/// Decode a little-endian `GHFR` v1 or v2 binary packet back into a [`GpuScene`].
+/// Decode a little-endian `GHFR` v2 binary packet back into a [`GpuScene`].
 ///
 /// Fully bounds-checked and allocation-safe: malformed, truncated, or fuzzed inputs always return
 /// `Err(...)` and never panic or over-allocate.
@@ -229,9 +225,9 @@ pub fn decode_packet(bytes: &[u8]) -> Result<GpuScene, String> {
     }
 
     let version = read_u16(bytes, 4)?;
-    if version != PACKET_VERSION_V1 && version != PACKET_VERSION {
+    if version != PACKET_VERSION {
         return Err(format!(
-            "unsupported GHFR packet version {version} (expected {PACKET_VERSION_V1} or {PACKET_VERSION})"
+            "unsupported GHFR packet version {version} (expected {PACKET_VERSION})"
         ));
     }
     let flags = read_u16(bytes, 6)?;
@@ -332,15 +328,11 @@ pub fn decode_packet(bytes: &[u8]) -> Result<GpuScene, String> {
         });
     }
 
-    let ligatures = if version >= PACKET_VERSION {
-        (flags & PACKET_FLAG_LIGATURES) != 0
-    } else {
-        true
-    };
+    let ligatures = (flags & PACKET_FLAG_LIGATURES) != 0;
 
     let mut image_textures = Vec::new();
     let mut images = Vec::new();
-    if version >= PACKET_VERSION && (flags & PACKET_FLAG_HAS_IMAGES) != 0 {
+    if (flags & PACKET_FLAG_HAS_IMAGES) != 0 {
         let header_end = offset
             .checked_add(8)
             .ok_or_else(|| "image section header offset overflow".to_string())?;
@@ -462,7 +454,7 @@ pub fn decode_packet(bytes: &[u8]) -> Result<GpuScene, String> {
     }
 
     let mut post_process_wgsl = None;
-    if version >= PACKET_VERSION && (flags & PACKET_FLAG_HAS_POST_PROCESS) != 0 {
+    if (flags & PACKET_FLAG_HAS_POST_PROCESS) != 0 {
         let len_end = offset
             .checked_add(4)
             .ok_or_else(|| "post-process length offset overflow".to_string())?;
@@ -669,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_accepts_legacy_v1_packets_transparently() {
+    fn decode_rejects_obsolete_v1_packets() {
         let base_scene = GpuScene {
             revision: 11,
             cols: 80,
@@ -693,25 +685,25 @@ mod tests {
                 y: 8.0,
                 color: [1.0, 1.0, 1.0, 1.0],
                 flags: 0,
-                text: "v1 legacy frame".to_string(),
+                text: "obsolete v1 frame".to_string(),
             }],
             ..Default::default()
         };
 
-        // Construct a true GHFR v1 wire packet (version = 1, flags = 0)
+        // Construct an obsolete GHFR v1 wire packet (version = 1, flags = 0)
         let mut v1_bytes = encode_packet(&base_scene);
-        v1_bytes[4..6].copy_from_slice(&PACKET_VERSION_V1.to_le_bytes());
+        v1_bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
         v1_bytes[6..8].copy_from_slice(&0u16.to_le_bytes());
 
-        let decoded = decode_packet(&v1_bytes).expect("v1 legacy packet decodes cleanly");
-        assert_eq!(decoded, base_scene);
-        assert!(decoded.ligatures);
-        assert!(decoded.images.is_empty());
-        assert!(decoded.post_process_wgsl.is_none());
+        let err = decode_packet(&v1_bytes).expect_err("obsolete GHFR v1 packet must be rejected");
+        assert!(
+            err.contains("unsupported GHFR packet version 1 (expected 2)"),
+            "unexpected error message: {err}"
+        );
     }
 
     #[test]
-    fn malformed_and_forged_v1_and_v2_packets_return_err_never_panic() {
+    fn malformed_and_forged_v2_packets_return_err_never_panic() {
         // Empty and short packets
         assert!(decode_packet(&[]).is_err());
         assert!(decode_packet(b"GHFR").is_err());
@@ -722,11 +714,13 @@ mod tests {
         bad_magic[0..4].copy_from_slice(b"NOPE");
         assert!(decode_packet(&bad_magic).is_err());
 
-        // Unsupported version
-        let mut bad_ver = vec![0u8; 64];
-        bad_ver[0..4].copy_from_slice(b"GHFR");
-        bad_ver[4..6].copy_from_slice(&99u16.to_le_bytes());
-        assert!(decode_packet(&bad_ver).is_err());
+        // Unsupported versions (0, obsolete 1, future 99)
+        for bad_version in [0u16, 1, 99] {
+            let mut bad_ver = vec![0u8; 64];
+            bad_ver[0..4].copy_from_slice(b"GHFR");
+            bad_ver[4..6].copy_from_slice(&bad_version.to_le_bytes());
+            assert!(decode_packet(&bad_ver).is_err());
+        }
 
         // Forged u32::MAX quad count (must not OOM!)
         let mut oom_quads = vec![0u8; 64];

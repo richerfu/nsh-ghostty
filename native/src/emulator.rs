@@ -1,6 +1,6 @@
 //! [`nsh_base::TerminalEmulator`] implementation backed by `libghostty-vt`
-//! (with automatic [`nsh_base::VtEmulator`] fallback on `wasm32`), plus the
-//! [`GhosttyProvider`] NSH component and context helpers.
+//! on all native targets (and [`nsh_base::VtEmulator`] for `wasm32` crate
+//! builds), plus the [`GhosttyProvider`] NSH component and context helpers.
 
 use nsh_base::{
     TerminalCursor, TerminalEmulator, TerminalEmulatorEvent, TerminalEmulatorFactory, TerminalLine,
@@ -8,62 +8,27 @@ use nsh_base::{
 };
 use nsh_core::prelude::*;
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 use ghostty_vt::{
     Event as VtEvent, Terminal, TerminalOptions,
     screen::{CellContentTag, CellWide},
     style::{StyleColor, Underline},
     terminal::{Mode, Point, PointCoordinate},
 };
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 use nsh_base::{TerminalColor, TerminalRun, TerminalStyle};
 
-/// A [`TerminalEmulator`] backed by Ghostty's `libghostty-vt` on native targets
-/// and NSH's pure-Rust [`nsh_base::VtEmulator`] on `wasm32`.
+/// A [`TerminalEmulator`] backed by Ghostty's `libghostty-vt` on all native
+/// targets (macOS, iOS, Windows, Linux, HarmonyOS, Android) and
+/// [`nsh_base::VtEmulator`] on `wasm32` (Web JS uses `ghostty-vt.wasm`).
 pub struct GhosttyEmulator {
-    #[cfg(not(any(
-        target_arch = "wasm32",
-        all(
-            any(target_env = "ohos", target_os = "android"),
-            not(feature = "libghostty-cross")
-        )
-    )))]
+    #[cfg(not(target_arch = "wasm32"))]
     term: Terminal,
-    #[cfg(not(any(
-        target_arch = "wasm32",
-        all(
-            any(target_env = "ohos", target_os = "android"),
-            not(feature = "libghostty-cross")
-        )
-    )))]
+    #[cfg(not(target_arch = "wasm32"))]
     cols: u16,
-    #[cfg(not(any(
-        target_arch = "wasm32",
-        all(
-            any(target_env = "ohos", target_os = "android"),
-            not(feature = "libghostty-cross")
-        )
-    )))]
+    #[cfg(not(target_arch = "wasm32"))]
     rows: u16,
-    #[cfg(any(
-        target_arch = "wasm32",
-        all(
-            any(target_env = "ohos", target_os = "android"),
-            not(feature = "libghostty-cross")
-        )
-    ))]
+    #[cfg(target_arch = "wasm32")]
     inner: nsh_base::VtEmulator,
 }
 
@@ -74,13 +39,7 @@ impl GhosttyEmulator {
         let cols = size.cols.max(1);
         let rows = size.rows.max(1);
 
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             // Estimate a generous byte budget so `set_scrollback_max_lines` is
             // the governing cap while `scrollback == 0` cleanly disables history.
@@ -99,13 +58,7 @@ impl GhosttyEmulator {
             Self { term, cols, rows }
         }
 
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             Self {
                 inner: nsh_base::VtEmulator::new(TerminalSize::new(cols, rows), scrollback),
@@ -115,36 +68,18 @@ impl GhosttyEmulator {
 
     /// Return the current terminal dimensions in cells.
     pub fn size(&self) -> TerminalSize {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             TerminalSize::new(self.cols, self.rows)
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             TerminalSize::default()
         }
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn map_style_color(color: StyleColor) -> Option<TerminalColor> {
     match color {
         StyleColor::None => None,
@@ -153,13 +88,7 @@ fn map_style_color(color: StyleColor) -> Option<TerminalColor> {
     }
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn push_run(runs: &mut Vec<TerminalRun>, text: &str, style: TerminalStyle) {
     if text.is_empty() {
         return;
@@ -173,13 +102,7 @@ fn push_run(runs: &mut Vec<TerminalRun>, text: &str, style: TerminalStyle) {
     runs.push(TerminalRun::new(text, style));
 }
 
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 fn push_spaces(runs: &mut Vec<TerminalRun>, count: usize, style: TerminalStyle) {
     if count == 0 {
         return;
@@ -198,23 +121,11 @@ fn push_spaces(runs: &mut Vec<TerminalRun>, count: usize, style: TerminalStyle) 
 
 impl TerminalEmulator for GhosttyEmulator {
     fn feed(&mut self, bytes: &[u8]) {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             self.term.vt_write(bytes);
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.feed(bytes);
         }
@@ -223,61 +134,31 @@ impl TerminalEmulator for GhosttyEmulator {
     fn resize(&mut self, size: TerminalSize) {
         let cols = size.cols.max(1);
         let rows = size.rows.max(1);
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             self.cols = cols;
             self.rows = rows;
             let _ = self.term.resize(cols, rows, 0, 0);
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.resize(TerminalSize::new(cols, rows));
         }
     }
 
     fn line_count(&self) -> usize {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             self.term.total_rows().unwrap_or(self.rows as usize)
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.line_count()
         }
     }
 
     fn line(&self, index: usize) -> TerminalLine {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let total = self.line_count();
             if index >= total {
@@ -390,78 +271,42 @@ impl TerminalEmulator for GhosttyEmulator {
             TerminalLine::new(runs)
         }
 
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.line(index)
         }
     }
 
     fn cursor(&self) -> Option<TerminalCursor> {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             if !self.term.is_cursor_visible().unwrap_or(true) {
                 return None;
             }
             Some(self.cursor_position())
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.cursor()
         }
     }
 
     fn cursor_position(&self) -> TerminalCursor {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let mut cur = TerminalCursor::default();
             cur.col = self.term.cursor_x().unwrap_or(0);
             cur.row = self.term.cursor_y().unwrap_or(0);
             cur
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.cursor_position()
         }
     }
 
     fn take_events(&mut self) -> Vec<TerminalEmulatorEvent> {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let mut out = Vec::new();
             for ev in self.term.events() {
@@ -474,39 +319,21 @@ impl TerminalEmulator for GhosttyEmulator {
             }
             out
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.take_events()
         }
     }
 
     fn modes(&self) -> TerminalModes {
-        #[cfg(not(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        )))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let mut m = TerminalModes::default();
             m.application_cursor = self.term.mode(Mode::DECCKM).unwrap_or(false);
             m.bracketed_paste = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
             m
         }
-        #[cfg(any(
-            target_arch = "wasm32",
-            all(
-                any(target_env = "ohos", target_os = "android"),
-                not(feature = "libghostty-cross")
-            )
-        ))]
+        #[cfg(target_arch = "wasm32")]
         {
             self.inner.modes()
         }

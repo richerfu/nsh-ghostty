@@ -11,7 +11,7 @@
 #
 # Then build nsh-ghostty with:
 #   export GHOSTTY_VT_LIB_DIR="<OUT_DIR>"
-#   cargo check --lib --target aarch64-unknown-linux-ohos --features libghostty-cross
+#   cargo check --lib --target aarch64-unknown-linux-ohos
 
 set -euo pipefail
 
@@ -187,4 +187,4 @@ echo ""
 echo "Next steps for HarmonyOS (aarch64-unknown-linux-ohos):"
 echo "  export GHOSTTY_VT_LIB_DIR=\"${OUT_DIR}\""
 echo "  export GHOSTTY_VT_LIB_SHA256=\"${OUT_SHA}\""
-echo "  cargo check --lib --target aarch64-unknown-linux-ohos --features libghostty-cross"
+echo "  cargo check --lib --target aarch64-unknown-linux-ohos"

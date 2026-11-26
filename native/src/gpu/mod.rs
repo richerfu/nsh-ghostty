@@ -4,7 +4,7 @@
 //! - **Always compiled (including `wasm32` and `--no-default-features`)**:
 //!   - [`scene`]: [`TerminalRendererMode`], [`QuadInstance`], [`GpuGlyphRun`], [`GpuImageLayer`],
 //!     [`GpuImageTexture`], [`GpuImagePlacement`], [`GpuScene`], [`build_gpu_scene`]
-//!   - [`packet`]: compact zero-JSON `GHFR` v2 binary encoder & v1/v2 bounds-checked decoder
+//!   - [`packet`]: compact zero-JSON `GHFR` v2 binary encoder & bounds-checked decoder
 //!   - [`registry`]: global [`SurfaceRegistry`] (`"nsh-ghostty.surface"`) for platform hosts
 //!   - [`cabi`]: stable `extern "C"` symbols for HarmonyOS C-API/ArkTS, iOS Swift, Android JNI
 //!   - [`shaders`]: WGSL + GLSL ES 3.00 shaders for Quads, Dual-Channel Color Emoji Glyphs,
@@ -15,8 +15,6 @@
 //!   - [`wgpu_renderer`]: real `wgpu 29` Metal / Vulkan / DX12 / GLES 4-pass renderer
 //!   - [`surfaces`]: unified [`PlatformSurface`] adapters for all 6 native platforms (macOS, iOS,
 //!     Windows, Linux Wayland/X11, Android, HarmonyOS)
-//! - **macOS Metal surface adapter (`#[cfg(all(feature = "gpu", target_os = "macos"))]`)**:
-//!   - [`macos_surface`]: standalone `NSView` -> `wgpu::Surface` wrapper
 
 pub mod cabi;
 pub mod packet;
@@ -33,13 +31,10 @@ pub mod surfaces;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub mod wgpu_renderer;
 
-#[cfg(all(feature = "gpu", target_os = "macos"))]
-pub mod macos_surface;
-
 pub use packet::{
     GLYPH_RUN_HEADER_LEN, IMAGE_PLACEMENT_LEN, IMAGE_TEXTURE_HEADER_LEN, PACKET_FLAG_HAS_IMAGES,
     PACKET_FLAG_HAS_POST_PROCESS, PACKET_FLAG_LIGATURES, PACKET_HEADER_LEN, PACKET_MAGIC,
-    PACKET_VERSION, PACKET_VERSION_V1, decode_packet, encode_packet,
+    PACKET_VERSION, decode_packet, encode_packet,
 };
 pub use registry::{
     NATIVE_SURFACE_COMPONENT, SurfaceRegistry, SurfaceSlot, acquire_scene, active_session_count,

@@ -17,7 +17,7 @@
 | **`raw-window-handle`** | `0.6.x` (AppKit / UIKit / Win32 / Wayland / Xlib / Android / OHOS window handles) | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/raw-window-handle |
 | **`pollster`** | `0.4.x` (minimal blocking future executor for `wgpu` initialization) | Apache-2.0 OR MIT | https://github.com/zesterer/pollster |
 | **`portable-pty`** | `0.9.x` (optional `pty` feature for desktop pseudo-terminals) | MIT | https://github.com/wezterm/wezterm |
-| **`vte`** (via `nsh-base::VtEmulator`) | Fallback pure-Rust VT parser on `wasm32` / default OHOS / Android targets | Apache-2.0 OR MIT | https://github.com/alacritty/vte |
+| **`vte`** (via `nsh-base::VtEmulator`) | Pure-Rust VT parser used solely on the `wasm32` Rust target | Apache-2.0 OR MIT | https://github.com/alacritty/vte |
 | **`unicode-width`** | `0.2.x` (East Asian wide character cell widths) | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-width |
 | **`serde_json`** | `1.x` (runtime theme JSON & JS/TS event serialization) | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
 

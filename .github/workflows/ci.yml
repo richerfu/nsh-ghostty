@@ -80,7 +80,25 @@ jobs:
       - name: Check wasm32-unknown-unknown (--no-default-features)
         run: cargo check --lib --target wasm32-unknown-unknown --no-default-features
 
-      - name: Check aarch64-unknown-linux-ohos (wgpu + vte-fallback)
+      - name: Install Zig 0.17.0 (for cross-compiling libghostty-vt 1.0.1)
+        uses: mlugg/setup-zig@v2
+        with:
+          version: "0.17.0"
+
+      - name: Cache cross-compiled libghostty-vt 1.0.1 (OHOS arm64)
+        id: cache-libghostty-ohos
+        uses: actions/cache@v4
+        with:
+          path: target/libghostty-vt-ohos-arm64
+          key: ${{ runner.os }}-libghostty-vt-1.0.1-ohos-arm64
+
+      - name: Build official libghostty-vt 1.0.1 for HarmonyOS (aarch64-linux-musl)
+        if: steps.cache-libghostty-ohos.outputs.cache-hit != 'true'
+        run: ./scripts/build-libghostty-ohos.sh --out target/libghostty-vt-ohos-arm64
+
+      - name: Check aarch64-unknown-linux-ohos (wgpu + libghostty-vt 1.0.1)
+        env:
+          GHOSTTY_VT_LIB_DIR: ${{ github.workspace }}/target/libghostty-vt-ohos-arm64
         run: cargo check --lib --target aarch64-unknown-linux-ohos
 
   nsh-tsx-and-web:
@@ -115,22 +133,94 @@ jobs:
           nsh check examples/harmonyos
           nsh test examples/harmonyos/App.test.tsx
 
-      - name: Validate ghostty-vt.wasm loader & Mini-Program demo syntax
+      - name: Validate ghostty-vt.wasm ABI, GHFR v2 & Mini-Program WebGL 2 renderer
         run: |
           bun -e '
-            import { GhosttyWasmSession } from "./src/wasm/ghosttyWasm.ts";
-            const s = GhosttyWasmSession.createFallback(80, 24);
+            import {
+              GhosttyWasmModule,
+              createGhosttyWasmSession,
+              GHOSTTY_RESULT,
+              GHOSTTY_TERMINAL_DATA,
+            } from "./src/wasm/ghosttyWasm.ts";
+            import { decodeGpuFramePacket as decodeTsPacket } from "./src/gpu/packet.ts";
+            const mem = { buffer: new ArrayBuffer(32768) };
+            const u8 = new Uint8Array(mem.buffer);
+            const dv = new DataView(mem.buffer);
+            let hp = 64;
+            const alloc = (n) => { const p = (hp + 7) & ~7; hp = p + Math.max(1, n); return p; };
+            const writeStr = (s) => { const b = new TextEncoder().encode(s); const p = alloc(b.length + 1); u8.set(b, p); u8[p + b.length] = 0; return { p, len: b.length }; };
+            const ver = writeStr("1.0.1").p;
+            let text = "", title = "", cols = 80, rows = 24, freed = 0;
+            const mod = GhosttyWasmModule.fromInstance({
+              exports: {
+                memory: mem,
+                ghostty_wasm_alloc_u8_array: alloc,
+                ghostty_wasm_free_u8_array: () => {},
+                ghostty_wasm_alloc_opaque: () => alloc(4),
+                ghostty_wasm_free_opaque: () => {},
+                ghostty_wasm_alloc_u16: () => alloc(2),
+                ghostty_wasm_free_u16: () => {},
+                ghostty_wasm_alloc_usize: () => alloc(4),
+                ghostty_wasm_free_usize: () => {},
+                ghostty_version: () => ver,
+                ghostty_paste_is_safe: (p, l) => { const s = new TextDecoder().decode(u8.subarray(p, p + l)); return !s.includes("\n") && !s.includes("\x1b[201~") ? 1 : 0; },
+                ghostty_terminal_new: (_a, out, c, r) => { cols = c; rows = r; dv.setUint32(out, 1, true); return GHOSTTY_RESULT.SUCCESS; },
+                ghostty_terminal_free: () => { freed += 1; },
+                ghostty_terminal_reset: () => { text = ""; title = ""; },
+                ghostty_terminal_resize: (_h, c, r) => { cols = c; rows = r; return GHOSTTY_RESULT.SUCCESS; },
+                ghostty_terminal_vt_write: (_h, p, l) => {
+                  const s = new TextDecoder().decode(u8.subarray(p, p + l));
+                  const m = s.match(/\x1b\]2;([^\x07]*)\x07/);
+                  if (m) title = m[1];
+                  text += s.replace(/\x1b\][^\x07]*\x07/g, "");
+                },
+                ghostty_terminal_get: (_h, k, out) => {
+                  if (k === GHOSTTY_TERMINAL_DATA.COLS) { dv.setUint16(out, cols, true); return GHOSTTY_RESULT.SUCCESS; }
+                  if (k === GHOSTTY_TERMINAL_DATA.ROWS) { dv.setUint16(out, rows, true); return GHOSTTY_RESULT.SUCCESS; }
+                  if (k === GHOSTTY_TERMINAL_DATA.TITLE) { const st = writeStr(title); dv.setUint32(out, st.p, true); dv.setUint32(out + 4, st.len, true); return GHOSTTY_RESULT.SUCCESS; }
+                  return GHOSTTY_RESULT.NO_VALUE;
+                },
+                ghostty_formatter_terminal_new: (_a, out) => { dv.setUint32(out, 2, true); return GHOSTTY_RESULT.SUCCESS; },
+                ghostty_formatter_format_buf: (_f, buf, len, outLen) => {
+                  const b = new TextEncoder().encode(text.trimEnd());
+                  dv.setUint32(outLen, b.length, true);
+                  if (b.length === 0) return GHOSTTY_RESULT.SUCCESS;
+                  if (len < b.length) return GHOSTTY_RESULT.OUT_OF_SPACE;
+                  u8.set(b, buf);
+                  return GHOSTTY_RESULT.SUCCESS;
+                },
+                ghostty_formatter_free: () => {},
+              },
+            });
+            if (mod.version() !== "1.0.1" || !mod.isPasteSafe("ls -la") || mod.isPasteSafe("a\nb")) {
+              throw new Error("WASM module ABI checks failed");
+            }
+            const s = await createGhosttyWasmSession(mod, 80, 24);
             s.write("\x1b]2;CI\x07Hello WASM\r\n");
-            if (!s.screenText().includes("Hello WASM")) throw new Error("WASM fallback failed");
+            if (s.title() !== "CI" || !s.screenText().includes("Hello WASM")) {
+              throw new Error("WASM session ABI checks failed");
+            }
+            s.resize(100, 30);
+            if (s.cols() !== 100 || s.rows() !== 30) throw new Error("WASM resize failed");
             s.dispose();
-            console.log("WASM loader OK");
-          '
-          bun -e '
+            if (freed !== 1) throw new Error("WASM terminal_free not called");
+
             const term = require("./examples/miniprogram/utils/terminal.js");
             const pkt = term.createDemoPacket(80, 24, 1);
             const scene = term.decodeGpuFramePacket(pkt);
-            if (scene.cols !== 80 || scene.rows !== 24 || scene.glyphRuns.length === 0) {
-              throw new Error("Mini-Program GHFR demo packet failed");
+            const tsScene = decodeTsPacket(pkt);
+            if (scene.version !== 2 || scene.cols !== 80 || scene.rows !== 24 || scene.glyphRuns.length === 0 || tsScene.images.length === 0) {
+              throw new Error("GHFR v2 decode failed");
             }
-            console.log("Mini-Program GHFR v" + scene.version + " OK:", scene.quads.length, "quads,", scene.glyphRuns.length, "runs,", scene.images.length, "images");
+            const v1Pkt = new Uint8Array(pkt);
+            new DataView(v1Pkt.buffer).setUint16(4, 1, true);
+            for (const [label, fn] of [["miniprogram", term.decodeGpuFramePacket], ["src/gpu", decodeTsPacket]]) {
+              let rejected = false;
+              try { fn(v1Pkt); } catch { rejected = true; }
+              if (!rejected) throw new Error(`${label} failed to reject obsolete GHFR v1 packet`);
+            }
+            let webglRequired = false;
+            try { term.createMiniProgramRenderer({ getContext: () => null }); } catch { webglRequired = true; }
+            if (!webglRequired) throw new Error("Mini-Program renderer must require WebGL 2");
+            console.log("WASM ABI + strict GHFR v2 + Mini-Program WebGL 2 OK");
           '

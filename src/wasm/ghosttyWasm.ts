@@ -4,8 +4,7 @@
  * + `terminal.h`, `formatter.h`, `paste.h`, `build_info.h`).
  *
  * Works in Web browsers, Bun, Deno, Node 20+, Cloudflare Workers, and WebViews
- * with zero DOM-only dependencies, and provides an automatic pure-TS VT fallback
- * (`GhosttyWasmSession.createFallback(...)`) when no `.wasm` binary is loaded.
+ * with zero DOM-only dependencies.
  */
 
 // ---- Official libghostty-vt 1.0.1 C/WASM ABI constants ---------------------
@@ -273,6 +272,23 @@ export class GhosttyWasmModule {
     this.exports = exports;
   }
 
+  /** Wraps an already-instantiated `WebAssembly.Instance` exporting the `libghostty-vt` ABI. */
+  static fromInstance(instance: WasmInstanceLike): GhosttyWasmModule {
+    const exports = instance?.exports as unknown as GhosttyWasmExports | undefined;
+    if (
+      !exports ||
+      !exports.memory ||
+      typeof exports.ghostty_terminal_new !== "function" ||
+      typeof exports.ghostty_terminal_free !== "function" ||
+      typeof exports.ghostty_terminal_vt_write !== "function"
+    ) {
+      throw new Error(
+        "ghostty-vt.wasm: invalid module instance (missing required terminal ABI exports)",
+      );
+    }
+    return new GhosttyWasmModule(exports);
+  }
+
   /** Allocates `len` bytes inside linear WASM memory using `wasm.h` or `ghostty_alloc`. */
   allocBytes(len: number): number {
     const size = Math.max(1, len | 0);
@@ -358,11 +374,13 @@ export class GhosttyWasmModule {
 
   /** Checks whether `text` is safe to paste using `ghostty_paste_is_safe`. */
   isPasteSafe(text: string): boolean {
-    if (!this.exports.ghostty_paste_is_safe) {
-      return isPasteSafeFallback(text);
+    if (typeof this.exports.ghostty_paste_is_safe !== "function") {
+      throw new Error("ghostty-vt.wasm: missing required export ghostty_paste_is_safe");
     }
     const bytes = encodeUtf8(text);
-    if (bytes.byteLength === 0) return true;
+    if (bytes.byteLength === 0) {
+      return Boolean(this.exports.ghostty_paste_is_safe(0, 0));
+    }
     const ptr = this.allocBytes(bytes.byteLength);
     try {
       new Uint8Array(this.exports.memory.buffer, ptr, bytes.byteLength).set(bytes);
@@ -376,11 +394,6 @@ export class GhosttyWasmModule {
   createSession(cols = 80, rows = 24): GhosttyWasmSession {
     return GhosttyWasmSession.fromModule(this, cols, rows);
   }
-}
-
-/** Pure-JS paste safety check matching `ghostty_paste_is_safe`. */
-export function isPasteSafeFallback(text: string): boolean {
-  return !text.includes("\n") && !text.includes("\x1b[201~");
 }
 
 function isResponseLike(value: unknown): value is WasmResponseLike {
@@ -470,208 +483,28 @@ export async function loadGhosttyWasm(
     instance = unwrapInstance(await wasm.instantiate(source, imports));
   }
 
-  const exports = instance.exports as unknown as GhosttyWasmExports;
-  if (!exports || !exports.memory || typeof exports.ghostty_terminal_new !== "function") {
-    throw new Error("loadGhosttyWasm: invalid ghostty-vt.wasm module (missing terminal exports)");
-  }
-  return new GhosttyWasmModule(exports);
+  return GhosttyWasmModule.fromInstance(instance);
 }
 
 /**
- * Lightweight pure-JS VT screen fallback used when `GhosttyWasmSession.createFallback`
- * is used (or when `.wasm` cannot be loaded in constrained environments).
- */
-class FallbackVtScreen {
-  cols: number;
-  rows: number;
-  cursorCol = 0;
-  cursorRow = 0;
-  cursorVisible = true;
-  titleText = "";
-  pwdText = "";
-  private lines: string[];
-
-  constructor(cols: number, rows: number) {
-    this.cols = Math.max(1, cols | 0);
-    this.rows = Math.max(1, rows | 0);
-    this.lines = Array.from({ length: this.rows }, () => "");
-  }
-
-  reset(): void {
-    this.cursorCol = 0;
-    this.cursorRow = 0;
-    this.cursorVisible = true;
-    this.titleText = "";
-    this.pwdText = "";
-    this.lines = Array.from({ length: this.rows }, () => "");
-  }
-
-  resize(cols: number, rows: number): void {
-    this.cols = Math.max(1, cols | 0);
-    this.rows = Math.max(1, rows | 0);
-    while (this.lines.length < this.rows) {
-      this.lines.push("");
-    }
-    if (this.cursorRow >= this.rows) {
-      this.cursorRow = this.rows - 1;
-    }
-    if (this.cursorCol >= this.cols) {
-      this.cursorCol = this.cols - 1;
-    }
-  }
-
-  write(data: string): void {
-    let i = 0;
-    while (i < data.length) {
-      const ch = data[i];
-      if (ch === "\x1b") {
-        const next = data[i + 1];
-        if (next === "]") {
-          // OSC sequence terminated by BEL (\x07) or ST (\x1b\\)
-          let end = i + 2;
-          let termLen = 1;
-          while (end < data.length) {
-            if (data[end] === "\x07") {
-              termLen = 1;
-              break;
-            }
-            if (data[end] === "\x1b" && data[end + 1] === "\\") {
-              termLen = 2;
-              break;
-            }
-            end += 1;
-          }
-          const osc = data.slice(i + 2, end);
-          this.handleOsc(osc);
-          i = end < data.length ? end + termLen : data.length;
-          continue;
-        }
-        if (next === "[") {
-          // CSI sequence: skip until final byte 0x40..0x7E
-          let end = i + 2;
-          while (end < data.length) {
-            const code = data.charCodeAt(end);
-            if (code >= 0x40 && code <= 0x7e) {
-              this.handleCsi(data.slice(i + 2, end), data[end]);
-              end += 1;
-              break;
-            }
-            end += 1;
-          }
-          i = end;
-          continue;
-        }
-        if (next === "c") {
-          this.reset();
-          i += 2;
-          continue;
-        }
-        i += 2;
-        continue;
-      }
-
-      if (ch === "\r") {
-        this.cursorCol = 0;
-      } else if (ch === "\n") {
-        this.newline();
-      } else if (ch === "\b") {
-        this.cursorCol = Math.max(0, this.cursorCol - 1);
-      } else if (ch === "\t") {
-        this.cursorCol = Math.min(this.cols - 1, (Math.floor(this.cursorCol / 8) + 1) * 8);
-      } else if (ch.charCodeAt(0) >= 0x20) {
-        this.putChar(ch);
-      }
-      i += 1;
-    }
-  }
-
-  screenText(): string {
-    const start = Math.max(0, this.lines.length - this.rows);
-    return this.lines
-      .slice(start)
-      .map((line) => line.trimEnd())
-      .join("\n")
-      .replace(/\n+$/, "");
-  }
-
-  private handleOsc(payload: string): void {
-    const sep = payload.indexOf(";");
-    if (sep < 0) return;
-    const code = payload.slice(0, sep);
-    const body = payload.slice(sep + 1);
-    if (code === "0" || code === "2") {
-      this.titleText = body;
-    } else if (code === "7") {
-      this.pwdText = body;
-    }
-  }
-
-  private handleCsi(params: string, finalByte: string): void {
-    if (finalByte === "J" && (params === "2" || params === "3")) {
-      this.lines = Array.from({ length: this.rows }, () => "");
-      this.cursorCol = 0;
-      this.cursorRow = 0;
-    } else if (finalByte === "H" || finalByte === "f") {
-      const [rStr, cStr] = params.split(";");
-      const r = Math.max(1, Number(rStr || "1")) - 1;
-      const c = Math.max(1, Number(cStr || "1")) - 1;
-      this.cursorRow = Math.min(this.rows - 1, r);
-      this.cursorCol = Math.min(this.cols - 1, c);
-    } else if (params === "?25" && (finalByte === "l" || finalByte === "h")) {
-      this.cursorVisible = finalByte === "h";
-    }
-  }
-
-  private newline(): void {
-    if (this.cursorRow + 1 < this.rows) {
-      this.cursorRow += 1;
-    } else {
-      this.lines.push("");
-    }
-  }
-
-  private putChar(ch: string): void {
-    if (this.cursorCol >= this.cols) {
-      this.cursorCol = 0;
-      this.newline();
-    }
-    const lineIdx = Math.max(0, this.lines.length - this.rows) + this.cursorRow;
-    while (this.lines.length <= lineIdx) {
-      this.lines.push("");
-    }
-    const prev = this.lines[lineIdx];
-    if (this.cursorCol >= prev.length) {
-      this.lines[lineIdx] = prev + " ".repeat(this.cursorCol - prev.length) + ch;
-    } else {
-      this.lines[lineIdx] =
-        prev.slice(0, this.cursorCol) + ch + prev.slice(this.cursorCol + 1);
-    }
-    this.cursorCol += 1;
-  }
-}
-
-/**
- * Browser / WebAssembly Ghostty terminal session backed by official
- * `ghostty-vt.wasm` (or pure-JS fallback when instantiated via `createFallback`).
+ * Browser / WebAssembly Ghostty terminal session backed strictly by official
+ * `ghostty-vt.wasm` (`libghostty-vt 1.0.1` C/WASM ABI).
  */
 export class GhosttyWasmSession {
-  private readonly mod: GhosttyWasmModule | null;
+  private readonly mod: GhosttyWasmModule;
   private handle: number;
-  private readonly fallback: FallbackVtScreen | null;
   private disposed = false;
   private _cols: number;
   private _rows: number;
 
   private constructor(
-    mod: GhosttyWasmModule | null,
+    mod: GhosttyWasmModule,
     handle: number,
-    fallback: FallbackVtScreen | null,
     cols: number,
     rows: number,
   ) {
     this.mod = mod;
     this.handle = handle;
-    this.fallback = fallback;
     this._cols = cols;
     this._rows = rows;
   }
@@ -694,69 +527,52 @@ export class GhosttyWasmSession {
       if (!handle) {
         throw new Error("ghostty_terminal_new returned a null terminal handle");
       }
-      return new GhosttyWasmSession(mod, handle, null, safeCols, safeRows);
+      return new GhosttyWasmSession(mod, handle, safeCols, safeRows);
     } finally {
       mod.freeHandleSlot(outPtr);
     }
   }
 
-  /**
-   * Creates a pure-TS fallback session with the exact same API surface for
-   * web/test environments where `ghostty-vt.wasm` is not yet bundled.
-   */
-  static createFallback(cols = 80, rows = 24): GhosttyWasmSession {
-    const safeCols = Math.max(1, Math.min(0xffff, cols | 0));
-    const safeRows = Math.max(1, Math.min(0xffff, rows | 0));
-    return new GhosttyWasmSession(
-      null,
-      0,
-      new FallbackVtScreen(safeCols, safeRows),
-      safeCols,
-      safeRows,
-    );
+  /** Creates a session directly from an instantiated `WebAssembly.Instance`. */
+  static fromInstance(
+    instance: WasmInstanceLike,
+    cols = 80,
+    rows = 24,
+  ): GhosttyWasmSession {
+    return GhosttyWasmModule.fromInstance(instance).createSession(cols, rows);
   }
 
-  /** Whether this session is running on real `ghostty-vt.wasm` (`true`) or pure-TS fallback (`false`). */
-  get isWasm(): boolean {
-    return this.mod !== null;
-  }
-
-  /** Active backend identifier (`"libghostty-vt-wasm"` or `"wasm-js-fallback"`). */
+  /** Active backend identifier (`"libghostty-vt-wasm"`). */
   backend(): string {
-    return this.mod ? "libghostty-vt-wasm" : "wasm-js-fallback";
+    return "libghostty-vt-wasm";
   }
 
   /** Active `libghostty-vt` version string. */
   version(): string {
-    return this.mod ? this.mod.version() : "fallback";
+    return this.mod.version();
+  }
+
+  /** Checks whether `text` is safe to paste via `ghostty_paste_is_safe`. */
+  isPasteSafe(text: string): boolean {
+    return this.mod.isPasteSafe(text);
   }
 
   /** Current grid column count. */
   cols(): number {
     this.ensureOpen();
-    if (this.mod) {
-      return this.readU16(GHOSTTY_TERMINAL_DATA.COLS) ?? this._cols;
-    }
-    return this.fallback!.cols;
+    return this.readU16(GHOSTTY_TERMINAL_DATA.COLS) ?? this._cols;
   }
 
   /** Current grid row count. */
   rows(): number {
     this.ensureOpen();
-    if (this.mod) {
-      return this.readU16(GHOSTTY_TERMINAL_DATA.ROWS) ?? this._rows;
-    }
-    return this.fallback!.rows;
+    return this.readU16(GHOSTTY_TERMINAL_DATA.ROWS) ?? this._rows;
   }
 
   /** Feeds UTF-8 text / VT escape sequences into the terminal. */
   write(data: string): void {
     this.ensureOpen();
     if (!data) return;
-    if (this.fallback) {
-      this.fallback.write(data);
-      return;
-    }
     this.writeBytes(encodeUtf8(data));
   }
 
@@ -764,17 +580,12 @@ export class GhosttyWasmSession {
   writeBytes(bytes: Uint8Array): void {
     this.ensureOpen();
     if (bytes.byteLength === 0) return;
-    if (this.fallback) {
-      this.fallback.write(decodeUtf8(bytes));
-      return;
-    }
-    const mod = this.mod!;
-    const ptr = mod.allocBytes(bytes.byteLength);
+    const ptr = this.mod.allocBytes(bytes.byteLength);
     try {
-      new Uint8Array(mod.exports.memory.buffer, ptr, bytes.byteLength).set(bytes);
-      mod.exports.ghostty_terminal_vt_write(this.handle, ptr, bytes.byteLength);
+      new Uint8Array(this.mod.exports.memory.buffer, ptr, bytes.byteLength).set(bytes);
+      this.mod.exports.ghostty_terminal_vt_write(this.handle, ptr, bytes.byteLength);
     } finally {
-      mod.freeBytes(ptr, bytes.byteLength);
+      this.mod.freeBytes(ptr, bytes.byteLength);
     }
   }
 
@@ -785,11 +596,7 @@ export class GhosttyWasmSession {
     const safeRows = Math.max(1, Math.min(0xffff, rows | 0));
     this._cols = safeCols;
     this._rows = safeRows;
-    if (this.fallback) {
-      this.fallback.resize(safeCols, safeRows);
-      return;
-    }
-    this.mod!.exports.ghostty_terminal_resize(
+    this.mod.exports.ghostty_terminal_resize(
       this.handle,
       safeCols,
       safeRows,
@@ -801,37 +608,24 @@ export class GhosttyWasmSession {
   /** Performs a full terminal reset (RIS). */
   reset(): void {
     this.ensureOpen();
-    if (this.fallback) {
-      this.fallback.reset();
-      return;
-    }
-    this.mod!.exports.ghostty_terminal_reset(this.handle);
+    this.mod.exports.ghostty_terminal_reset(this.handle);
   }
 
   /** Returns the current terminal title set via OSC 0 / OSC 2. */
   title(): string {
     this.ensureOpen();
-    if (this.fallback) return this.fallback.titleText;
     return this.readGhosttyString(GHOSTTY_TERMINAL_DATA.TITLE);
   }
 
   /** Returns the current working directory set via OSC 7. */
   pwd(): string {
     this.ensureOpen();
-    if (this.fallback) return this.fallback.pwdText;
     return this.readGhosttyString(GHOSTTY_TERMINAL_DATA.PWD);
   }
 
   /** Returns the current cursor position and visibility. */
   cursor(): GhosttyWasmCursor {
     this.ensureOpen();
-    if (this.fallback) {
-      return {
-        col: this.fallback.cursorCol,
-        row: this.fallback.cursorRow,
-        visible: this.fallback.cursorVisible,
-      };
-    }
     return {
       col: this.readU16(GHOSTTY_TERMINAL_DATA.CURSOR_X) ?? 0,
       row: this.readU16(GHOSTTY_TERMINAL_DATA.CURSOR_Y) ?? 0,
@@ -844,10 +638,7 @@ export class GhosttyWasmSession {
     emit: (typeof GHOSTTY_FORMATTER_FORMAT)[keyof typeof GHOSTTY_FORMATTER_FORMAT] = GHOSTTY_FORMATTER_FORMAT.PLAIN,
   ): string {
     this.ensureOpen();
-    if (this.fallback) {
-      return this.fallback.screenText();
-    }
-    const mod = this.mod!;
+    const mod = this.mod;
     if (
       !mod.exports.ghostty_formatter_terminal_new ||
       !mod.exports.ghostty_formatter_free
@@ -945,7 +736,7 @@ export class GhosttyWasmSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.mod && this.handle) {
+    if (this.handle) {
       this.mod.exports.ghostty_terminal_free(this.handle);
       this.handle = 0;
     }
@@ -962,7 +753,7 @@ export class GhosttyWasmSession {
   }
 
   private readU16(dataKey: number): number | null {
-    const mod = this.mod!;
+    const mod = this.mod;
     if (!mod.exports.ghostty_terminal_get) return null;
     const ptr = mod.exports.ghostty_wasm_alloc_u16
       ? mod.exports.ghostty_wasm_alloc_u16()
@@ -981,7 +772,7 @@ export class GhosttyWasmSession {
   }
 
   private readBool(dataKey: number): boolean | null {
-    const mod = this.mod!;
+    const mod = this.mod;
     if (!mod.exports.ghostty_terminal_get) return null;
     const ptr = mod.allocBytes(1);
     try {
@@ -994,7 +785,7 @@ export class GhosttyWasmSession {
   }
 
   private readGhosttyString(dataKey: number): string {
-    const mod = this.mod!;
+    const mod = this.mod;
     if (!mod.exports.ghostty_terminal_get) return "";
     // GhosttyString on wasm32: { ptr: u32 (offset 0), len: u32 (offset 4) }
     const structPtr = mod.allocBytes(8);
@@ -1013,28 +804,18 @@ export class GhosttyWasmSession {
 }
 
 /**
- * Convenience loader that tries `loadGhosttyWasm(source)` when `source` is provided
- * and gracefully falls back to `GhosttyWasmSession.createFallback(cols, rows)` on
- * failure when `allowFallback` is `true` (default `true`).
+ * Loads `ghostty-vt.wasm` from `source` (or uses an already-loaded
+ * `GhosttyWasmModule`) and opens a `GhosttyWasmSession`.
  */
-export async function createGhosttyWasmSession(options: {
-  source?: GhosttyWasmSource;
-  cols?: number;
-  rows?: number;
-  allowFallback?: boolean;
-  loadOptions?: LoadGhosttyWasmOptions;
-} = {}): Promise<GhosttyWasmSession> {
-  const cols = options.cols ?? 80;
-  const rows = options.rows ?? 24;
-  if (options.source !== undefined) {
-    try {
-      const mod = await loadGhosttyWasm(options.source, options.loadOptions);
-      return mod.createSession(cols, rows);
-    } catch (error) {
-      if (options.allowFallback === false) {
-        throw error;
-      }
-    }
-  }
-  return GhosttyWasmSession.createFallback(cols, rows);
+export async function createGhosttyWasmSession(
+  source: GhosttyWasmSource | GhosttyWasmModule,
+  cols = 80,
+  rows = 24,
+  options?: LoadGhosttyWasmOptions,
+): Promise<GhosttyWasmSession> {
+  const mod =
+    source instanceof GhosttyWasmModule
+      ? source
+      : await loadGhosttyWasm(source, options);
+  return mod.createSession(cols, rows);
 }

@@ -26,9 +26,16 @@ Upgrades `<GhosttyTerminal renderer="auto" />` from ArkUI CPU `Canvas` (`OH_Draw
 
 ## Quick Integration (2 Minutes)
 
-### Step 1: Package your NSH HarmonyOS project
+### Step 1: Cross-compile official `libghostty-vt 1.0.1` & package your NSH HarmonyOS project
+
+HarmonyOS (`aarch64-unknown-linux-ohos`) always builds directly against official **`libghostty-vt 1.0.1`** (SIMD parser + native Kitty Graphics PNG decode + Ghostty OSC 133):
 
 ```sh
+# 1. Cross-compile libghostty-vt.a with Zig 0.17.x
+./scripts/build-libghostty-ohos.sh --out target/libghostty-vt-ohos-arm64
+export GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64"
+
+# 2. Package your NSH HarmonyOS project
 nsh package <your-app> --target harmonyos --arch arm64 --release --no-hap -o <ohos-project>
 ```
 
@@ -58,19 +65,6 @@ struct Index {
     this.surface.loadResource("bundle.js");
   }
 }
-```
-
-### Step 4: Optional — Cross-Compile Official `libghostty-vt 1.0.1` for HarmonyOS
-
-By default, `aarch64-unknown-linux-ohos` builds use the zero-Zig pure-Rust VT fallback so builds require only the OHOS NDK. To enable full native `libghostty-vt 1.0.1` (SIMD parser + native Kitty Graphics PNG decode + Ghostty OSC 133) on HarmonyOS:
-
-```sh
-# 1. Cross-compile libghostty-vt.a with Zig 0.17.x
-./scripts/build-libghostty-ohos.sh --out target/libghostty-vt-ohos-arm64
-
-# 2. Build with libghostty-cross feature + GHOSTTY_VT_LIB_DIR
-export GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64"
-cargo check --lib --target aarch64-unknown-linux-ohos --features libghostty-cross
 ```
 
 ---

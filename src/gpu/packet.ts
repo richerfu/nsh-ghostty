@@ -1,5 +1,5 @@
 /**
- * Zero-copy `DataView` decoder for binary `GHFR` v1 & v2 GPU frame packets emitted by
+ * Zero-copy `DataView` decoder for binary `GHFR` v2 GPU frame packets emitted by
  * `native/src/gpu/packet.rs` (`GhosttySession.gpuPacket()`, `GhosttyTerminal.gpuPacket()`,
  * and the C-ABI `nsh_ghostty_surface_packet_encode`).
  *
@@ -10,10 +10,7 @@
 /** Four-byte ASCII magic prefix (`"GHFR"`). */
 export const GPU_PACKET_MAGIC = "GHFR" as const;
 
-/** Legacy `GHFR` v1 binary wire protocol version (decoded transparently). */
-export const GPU_PACKET_VERSION_V1 = 1 as const;
-
-/** Current `GHFR` v2 binary wire protocol version (adds Kitty Graphics images, ligatures & post-process). */
+/** Binary `GHFR` v2 wire protocol version (supports Kitty Graphics images, ligatures & post-process). */
 export const GPU_PACKET_VERSION = 2 as const;
 
 /** Fixed byte length of the `GHFR` packet header. */
@@ -139,7 +136,7 @@ export interface GpuImagePlacement {
   zIndex: number;
 }
 
-/** Decoded GPU terminal scene ready for WebGL 2, Mini-Program Canvas 2D, or custom renderers. */
+/** Decoded GPU terminal scene ready for WebGL 2 or custom GPU renderers. */
 export interface DecodedGpuScene {
   /** Monotonic frame revision counter. */
   revision: number;
@@ -166,11 +163,11 @@ export interface DecodedGpuScene {
    * Can be uploaded directly to WebGL 2 `gl.bufferData(gl.ARRAY_BUFFER, scene.quadBytes, ...)`!
    */
   quadBytes: Uint8Array;
-  /** Decoded JS quad objects (convenience view for Canvas 2D fallbacks and inspection). */
+  /** Decoded JS quad objects (convenience view for inspection and tooling). */
   quads: GpuQuadInstance[];
   /** Decoded styled glyph runs. */
   glyphRuns: GpuGlyphRun[];
-  /** Whether OpenType ligatures are enabled for this scene (always `true` for v1 packets). */
+  /** Whether OpenType ligatures are enabled for this scene. */
   ligatures: boolean;
   /** Visible Kitty Graphics inline image placements sorted by `(layer, zIndex)`. */
   images: GpuImagePlacement[];
@@ -249,7 +246,7 @@ function decodeUtf8(bytes: Uint8Array): string {
 }
 
 /**
- * Decode a binary `GHFR` v1 or v2 GPU frame packet produced by Rust `encode_packet` into a
+ * Decode a binary `GHFR` v2 GPU frame packet produced by Rust `encode_packet` into a
  * {@link DecodedGpuScene}.
  *
  * Uses `DataView` over the input `Uint8Array` with full bounds validation and exposes
@@ -275,9 +272,9 @@ export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
   }
 
   const version = view.getUint16(4, true);
-  if (version !== GPU_PACKET_VERSION_V1 && version !== GPU_PACKET_VERSION) {
+  if (version !== GPU_PACKET_VERSION) {
     throw new Error(
-      `Unsupported GHFR packet version ${version} (expected ${GPU_PACKET_VERSION_V1} or ${GPU_PACKET_VERSION})`,
+      `Unsupported GHFR packet version ${version} (expected ${GPU_PACKET_VERSION})`,
     );
   }
 
@@ -373,12 +370,11 @@ export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
     glyphRuns[i] = { col, row, x, y, color, flags: runFlags, text };
   }
 
-  const ligatures =
-    version >= GPU_PACKET_VERSION ? (flags & PACKET_FLAG.LIGATURES) !== 0 : true;
+  const ligatures = (flags & PACKET_FLAG.LIGATURES) !== 0;
 
   const imageTextures: GpuImageTexture[] = [];
   const images: GpuImagePlacement[] = [];
-  if (version >= GPU_PACKET_VERSION && (flags & PACKET_FLAG.HAS_IMAGES) !== 0) {
+  if ((flags & PACKET_FLAG.HAS_IMAGES) !== 0) {
     if (offset + 8 > bytes.byteLength) {
       throw new Error("Truncated GHFR v2 image section header");
     }
@@ -468,7 +464,7 @@ export function decodeGpuFramePacket(bytes: Uint8Array): DecodedGpuScene {
   }
 
   let postProcessWgsl: string | null = null;
-  if (version >= GPU_PACKET_VERSION && (flags & PACKET_FLAG.HAS_POST_PROCESS) !== 0) {
+  if ((flags & PACKET_FLAG.HAS_POST_PROCESS) !== 0) {
     if (offset + 4 > bytes.byteLength) {
       throw new Error("Truncated GHFR v2 post-process WGSL length");
     }

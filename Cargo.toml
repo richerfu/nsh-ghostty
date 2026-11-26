@@ -38,7 +38,6 @@ gpu = [
     "dep:raw-window-handle",
 ]
 pty = ["dep:portable-pty"]
-libghostty-cross = ["dep:ghostty-vt"]
 
 [dependencies]
 nsh-core = "0.7"
@@ -46,13 +45,8 @@ nsh-base = { version = "0.7", default-features = false, features = ["term"] }
 serde_json = "1"
 unicode-width = "0.2"
 
-[target.'cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android")))'.dependencies]
-ghostty-vt = { version = "0.9.0", features = ["kitty-graphics", "png"] } # resolves to 0.9.0+ghostty-vt.1.0.1 (official libghostty-vt 1.0.1)
-
-[target.'cfg(any(target_env = "ohos", target_os = "android"))'.dependencies]
-ghostty-vt = { version = "0.9.0", features = ["kitty-graphics", "png"], optional = true }
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ghostty-vt = { version = "0.9.0", features = ["kitty-graphics", "png"] } # resolves to 0.9.0+ghostty-vt.1.0.1 (official libghostty-vt 1.0.1)
 portable-pty = { version = "0.9", optional = true }
 wgpu = { version = "29", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"], optional = true }
 pollster = { version = "0.4", optional = true }

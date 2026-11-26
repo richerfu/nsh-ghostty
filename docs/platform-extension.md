@@ -19,7 +19,7 @@ flowchart TD
     SCENE --> PKT
     REG -->|"PlatformSurface (all 6 native OSes)"| WGPU["wgpu 29 (Metal / Vulkan / DX12 / GLES)"]
     REG -->|"C-ABI: nsh_ghostty_wgpu_ohos_* / packet_encode"| HMOS["HarmonyOS XComponent (120Hz Maleoon GPU)"]
-    PKT -->|"GhosttySession.gpuPacket() / WebSocket"| MP["Mini-Program (&lt;canvas type='webgl2'&gt; / 2D fallback)"]
+    PKT -->|"GhosttySession.gpuPacket() / WebSocket"| MP["Mini-Program (&lt;canvas type='webgl2'&gt; WebGL 2 GPU)"]
     PKT -->|"decodeGpuFramePacket()"| WEB["Browser WebGL 2 (WebGL2TerminalRenderer)"]
     FRAME -->|"Fallback when renderer='canvas' or no native surface"| NSHCANVAS["NSH Canvas Painter (Universal Fallback)"]
 ```
@@ -37,7 +37,7 @@ flowchart TD
    - **Pass 2 (`GLYPH_WGSL` / `GLYPH_*_GLES3`)**: OpenType-shaped glyphs (`swash::shape::ShapeContext` with `liga`/`calt`/`clig` + 4,096-entry LRU cache) sampled from a **dual-channel shelf-packed atlas** (`R8Unorm` monochrome text/CJK + `Rgba8Unorm` untinted full-color Color Emoji 🎨🚀🔥) in **1 instanced draw call**.
    - **Pass 3c (`IMAGE_WGSL` / `IMAGE_*_GLES3`)**: Kitty Graphics inline images in `AboveText` Z-layer (`z >= 0`).
    - **Pass 4 (Optional Custom WGSL Post-Process)**: Fullscreen-triangle shader wrapping user `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>` (including built-in `POST_PROCESS_CRT_WGSL` / `"crt"` preset), safely validated via `wgpu`'s `ErrorScopeGuard` with **zero overhead when disabled**.
-3. **Zero-JSON Binary `GHFR` v2 Wire Format** (backwards-compatible with v1):
+3. **Zero-JSON Binary `GHFR` v2 Wire Format**:
    - Fixed 64-byte little-endian header (`magic = "GHFR"`, `version = 2`), followed by `quad_count * 48` bytes matching the exact GPU vertex buffer stride of `QuadInstance`, followed by UTF-8 `GpuGlyphRun` entries, plus **optional** Kitty Graphics image textures/placements and post-process WGSL snippet (zero extra bytes emitted on text-only frames!).
 4. **Stable C-ABI Symbols** (`native/src/gpu/cabi.rs`):
    - `nsh_ghostty_surface_revision(session_id: u64) -> u64`
@@ -109,7 +109,7 @@ HarmonyOS / OpenHarmony (API 20+, `arm64-v8a`) embeds NSH 0.7 apps via `NshSurfa
 
 ### Path A: Reusable C-API `XComponent` Bridge (`platforms/harmonyos/` + `nsh_ghostty_wgpu_ohos_*`)
 
-Link `libnsh_ghostty` with `--target aarch64-unknown-linux-ohos` (and `--features libghostty-cross` with `libghostty-vt.a` built by `scripts/build-libghostty-ohos.sh` for full native `libghostty-vt 1.0.1` + Kitty Graphics on HarmonyOS!):
+All native targets (including HarmonyOS and Android) compile directly against official `libghostty-vt 1.0.1` + Kitty Graphics. Build `libghostty-vt.a` via `scripts/build-libghostty-ohos.sh`, pass `GHOSTTY_VT_LIB_DIR` when compiling `libnsh_ghostty` with `--target aarch64-unknown-linux-ohos`, and wire the reusable surface into your DevEco Studio project with `platforms/harmonyos/wire-gpu-surface.mjs`:
 
 ```cpp
 extern "C" {
@@ -194,8 +194,8 @@ fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32> {
 
 ## 4. Mini-Program Integration (微信小程序 / 支付宝小程序)
 
-Mini-Programs consume binary `GHFR` v1 & v2 packets (including Color Emoji and Kitty Graphics inline images) via `src/gpu/`:
-- `createMiniProgramTerminal(...)` auto-selects **`<canvas type="webgl2">`** (`WebGL2TerminalRenderer` with Pass 1 Quads, Pass 2 Text + Color Emoji, Pass 3 Kitty Graphics) and falls back automatically to **`<canvas type="2d">`** on older runtimes.
+Mini-Programs consume strict binary `GHFR` v2 packets (including Color Emoji and Kitty Graphics inline images) via `src/gpu/`:
+- `createMiniProgramTerminal(...)` mounts directly onto **`<canvas type="webgl2">`** (`WebGL2TerminalRenderer` with Pass 1 Quads, Pass 2 Text + Color Emoji, Pass 3 Kitty Graphics) and throws a clear error if a WebGL 2 context is unavailable.
 - See the complete ready-to-open WeChat Mini-Program template in `examples/miniprogram/`.
 
 ```ts
@@ -203,7 +203,6 @@ import { createMiniProgramTerminal } from "nsh-ghostty";
 
 const terminal = createMiniProgramTerminal({
   canvas,
-  preferWebGL2: true,
   pixelRatio: wx.getWindowInfo().pixelRatio,
   createOffscreenCanvas: (w, h) =>
     wx.createOffscreenCanvas({ type: "2d", width: w, height: h }),
@@ -217,15 +216,15 @@ terminal.renderPacket(new Uint8Array(arrayBufferFromWebSocket));
 
 ---
 
-## 5. `GHFR` Binary Wire Specification (v2, Backwards-Compatible with v1, Little-Endian)
+## 5. `GHFR` Binary Wire Specification (v2, Little-Endian)
 
 ### Fixed 64-Byte Header
 
 | Byte Offset | Size | Field | Type | Notes |
 |---|---|---|---|---|
 | `0` | 4 | `magic` | `[u8; 4]` | ASCII `"GHFR"` (`0x47 0x48 0x46 0x52`) |
-| `4` | 2 | `version` | `u16` | `2` (decoder accepts both `1` and `2`) |
-| `6` | 2 | `flags` | `u16` | Bit 0 `LIGATURES`, Bit 1 `HAS_IMAGES`, Bit 2 `HAS_POST_PROCESS` (`0` in v1) |
+| `4` | 2 | `version` | `u16` | `2` (strictly enforced; obsolete v1 packets are rejected) |
+| `6` | 2 | `flags` | `u16` | Bit 0 `LIGATURES`, Bit 1 `HAS_IMAGES`, Bit 2 `HAS_POST_PROCESS` |
 | `8` | 8 | `revision` | `u64` | Monotonic frame revision |
 | `16` | 2 | `cols` | `u16` | Grid columns |
 | `18` | 2 | `rows` | `u16` | Grid rows |
@@ -246,9 +245,9 @@ terminal.renderPacket(new Uint8Array(arrayBufferFromWebSocket));
 2. **Glyph Run Records (`glyph_run_count` entries, `36 + text_byte_len` bytes each)**:
    `col: u16` (0..2), `row: u16` (2..4), `x: f32` (4..8), `y: f32` (8..12), `color: [f32; 4]` (12..28), `flags: u32` (28..32), `text_byte_len: u32` (32..36), `utf8_bytes: [u8; text_byte_len]`.
    - `flags`: bit 0 = bold, bit 1 = italic, bit 2 = faint, bit 3 = wide, bit 4 = cursor_inverted.
-3. **Optional Kitty Graphics Image Section (v2 only, present iff `flags & (1 << 1) != 0`)**:
+3. **Optional Kitty Graphics Image Section (present iff `flags & (1 << 1) != 0`)**:
    - `texture_count: u32` (0..4), `placement_count: u32` (4..8).
    - `texture_count` textures (`24 + rgba_len` bytes each): `id: u32` (0..4), `generation: u64` (4..12), `width: u32` (12..16), `height: u32` (16..20), `rgba_len: u32` (20..24, must equal `width * height * 4`), `rgba_bytes: [u8; rgba_len]`.
    - `placement_count` placements (`52` bytes each): `image_id: u32` (0..4), `image_generation: u64` (4..12), `rect: [f32; 4]` (12..28), `uv_rect: [f32; 4]` (28..44), `layer: u8` (44: `0` BelowBackground, `1` BelowText, `2` AboveText), `pad: [u8; 3]` (45..48), `z_index: i32` (48..52).
-4. **Optional Post-Process WGSL Section (v2 only, present iff `flags & (1 << 2) != 0`)**:
+4. **Optional Post-Process WGSL Section (present iff `flags & (1 << 2) != 0`)**:
    - `wgsl_byte_len: u32` (0..4), `wgsl_utf8: [u8; wgsl_byte_len]`.

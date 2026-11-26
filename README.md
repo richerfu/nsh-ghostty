@@ -7,17 +7,17 @@
 [![libghostty-vt](https://img.shields.io/badge/libghostty--vt-1.0.1-7aa2f7)](https://ghostty.org)
 [![License](https://img.shields.io/badge/license-Apache--2.0-9ece6a)](LICENSE)
 
-Ghostty's official **`libghostty-vt` 1.0.1** terminal emulation engine for [Native Shell (NSH 0.7+)](https://nsh.dev), packaged as a first-class **Rust + TSX hybrid `nshm`** with a **120Hz `wgpu` GPU renderer**, Color Emoji RGBA atlas, OpenType programming ligatures, 3-layer Kitty Graphics inline images, OSC 133 semantic prompts, auto URL & file-path detection, custom runtime themes, custom WGSL post-process shaders, and multi-platform surface extensibility across **macOS, iOS, Windows, Linux, Android, HarmonyOS (`nsh-platform-harmonyos`, verified 119.9 FPS on Maleoon 916), WeChat/Alipay Mini-Programs, and Web (`ghostty-vt.wasm` + WebGL 2)**.
+Ghostty's official **`libghostty-vt` 1.0.1** terminal emulation engine for [Native Shell (NSH 0.7+)](https://nsh.dev), packaged as a first-class **Rust + TSX hybrid `nshm`** with a **120Hz `wgpu` GPU renderer**, Color Emoji RGBA atlas, OpenType programming ligatures, 3-layer Kitty Graphics inline images, OSC 133 semantic prompts, auto URL & file-path detection, custom runtime themes, custom WGSL post-process shaders, and multi-platform surface extensibility across **macOS, iOS, Windows, Linux, Android, HarmonyOS (`nsh-platform-harmonyos`, verified 119.9 FPS on Maleoon 916), WeChat/Alipay Mini-Programs (WebGL 2), and Web (`ghostty-vt.wasm` + WebGL 2)**.
 
 ---
 
 ## Highlights
 
 - **First-Class Rust (`RS`) & TSX**: Identical capabilities via `ghostty_terminal()` / `ghostty_provider()` in Rust and `<GhosttyTerminal>` / `<GhosttyProvider>` in TSX.
-- **120Hz Instanced `wgpu` GPU Pipeline**: 2–3 draw calls/frame (Pass 1 instanced quads with analytic GPU sine-wave curly underlines, Pass 2 dual-channel `R8Unorm` alpha + `Rgba8Unorm` Color Emoji atlas with `swash` OpenType ligatures, Pass 3 Kitty Graphics Z-ordered inline images, plus optional fullscreen custom WGSL post-process shader pass). Seamless NSH Canvas fallback everywhere (`renderer?: "auto" | "gpu" | "canvas"`).
+- **120Hz Instanced `wgpu` GPU Pipeline**: 2–3 draw calls/frame (Pass 1 instanced quads with analytic GPU sine-wave curly underlines, Pass 2 dual-channel `R8Unorm` alpha + `Rgba8Unorm` Color Emoji atlas with `swash` OpenType ligatures, Pass 3 Kitty Graphics Z-ordered inline images, plus optional fullscreen custom WGSL post-process shader pass), alongside NSH's batched Canvas renderer (`renderer?: "auto" | "gpu" | "canvas"`).
 - **Complete Modern VT Fidelity**: 16/256/24-bit TrueColor, all 5 underline styles (`4:1`–`4:5`) + SGR 58 color, CJK/ZWJ grapheme cluster alignment, resize reflow, Kitty Keyboard Protocol (`CSI > u`), SGR mouse reporting, bracketed paste, focus reporting (mode 1004), DEC 2026 synchronized output, OSC 2/7/8/9/9;4/52 (read & write)/133/777, full scrollback search, interactive scrollbar drag, right-click `<TerminalContextMenu>`, mobile `<TerminalTouchBar>`, and CRC-protected binary VT snapshots.
 - **Zero-Refactor Drop-In Provider**: Wrap `nsh/base`'s built-in `<Terminal>` in `<GhosttyProvider>` (or `ghostty_provider()` / `provide_ghostty_emulator()` in Rust) to upgrade any existing NSH terminal to `libghostty-vt`.
-- **Universal Surface Protocol (`GHFR v2` + C-ABI + WASM + Mini-Program)**: Compact binary `GHFR` GPU frame packets (`GhosttySession.gpuPacket()`), stable C-ABI (`nsh_ghostty_surface_packet_encode` & `nsh_ghostty_wgpu_ohos_*`), reusable HarmonyOS `XComponent` package (`platforms/harmonyos/`), pure-TS `WebGL2TerminalRenderer` & `examples/miniprogram/`, and official `ghostty-vt.wasm` loader (`src/wasm/ghosttyWasm.ts`).
+- **Universal Surface Protocol (`GHFR v2` + C-ABI + WASM + Mini-Program)**: Compact binary `GHFR v2` GPU frame packets (`GhosttySession.gpuPacket()`), stable C-ABI (`nsh_ghostty_surface_packet_encode` & `nsh_ghostty_wgpu_ohos_*`), reusable HarmonyOS `XComponent` package (`platforms/harmonyos/`), pure-TS WebGL 2 renderer (`src/gpu/` & `examples/miniprogram/`), and official `ghostty-vt.wasm` loader (`src/wasm/ghosttyWasm.ts`).
 
 ---
 
@@ -25,9 +25,9 @@ Ghostty's official **`libghostty-vt` 1.0.1** terminal emulation engine for [Nati
 
 ```mermaid
 flowchart LR
-  VT["GhosttyEngine<br/>(libghostty-vt 1.0.1 / vte-fallback)"] -->|"Arc&lt;FrameRow&gt; dirty cache<br/>+ Kitty Graphics + OSC 133"| FRAME["TerminalFrame"]
+  VT["GhosttyEngine<br/>(libghostty-vt 1.0.1)"] -->|"Arc&lt;FrameRow&gt; dirty cache<br/>+ Kitty Graphics + OSC 133"| FRAME["TerminalFrame"]
   FRAME -->|"build_gpu_scene()<br/>strictly O(viewport)"| SCENE["GpuScene IR<br/>(Quads + GlyphRuns + Images + WGSL)"]
-  FRAME -->|"Canvas fallback"| CANVAS["NSH Batched Canvas Painter"]
+  FRAME -->|"NSH Canvas"| CANVAS["NSH Batched Canvas Painter"]
   SCENE -->|"2-3 draw calls/frame"| WGPU["wgpu 29 Renderer<br/>(Metal / Vulkan / DX12 / GLES)"]
   SCENE -->|"SurfaceRegistry + C-ABI"| HMOS["HarmonyOS 120Hz XComponent<br/>(platforms/harmonyos/)"]
   SCENE -->|"GHFR v2 binary packet"| MP["WebGL 2 / Mini-Program<br/>(src/gpu/ + examples/miniprogram/)"]
@@ -49,9 +49,9 @@ native/src/
   input.rs                      NSH KeyEvent -> Kitty/xterm key encoder + IME SinkText helper
   theme.rs                      8 built-in themes + CustomThemePatch runtime JSON overrides
   session.rs                    GhosttySession, Ghostty (incl. capabilities()), optional GhosttyPty (feature = "pty")
-  gpu/                          scene.rs, packet.rs (GHFR v2), registry.rs, shaders.rs, atlas.rs (R8+RGBA8),
+  gpu/                          scene.rs, packet.rs (strict GHFR v2), registry.rs, shaders.rs, atlas.rs (R8+RGBA8),
                                 shaper.rs (swash ligatures), wgpu_renderer.rs (3 passes + WGSL post-process),
-                                surfaces.rs (all 6 OS handles), macos_surface.rs, cabi.rs
+                                surfaces.rs (unified all-6-OS handles), cabi.rs
 src/
   types.ts / themes.ts          Complete TS types & pixel-matched UI chrome palettes
   controller.ts                 Reactive TerminalController + createTerminalController()
@@ -60,16 +60,16 @@ src/
   TerminalStatusBar.tsx         Theme-matched status bar (title, pwd, OSC 9;4 progress, bell, grid, renderer)
   TerminalTouchBar.tsx          Mobile accessory keys (ESC, TAB, sticky CTRL, ^C, arrows, scroll top/bottom)
   TerminalContextMenu.tsx       Ready-to-use right-click context menu & action builder
-  gpu/                          Zero-copy GHFR v1/v2 decoder, WebGL2TerminalRenderer, MiniProgramTerminalAdapter
-  wasm/ghosttyWasm.ts           Official ghostty-vt.wasm loader & GhosttyWasmSession (+ pure-TS fallback)
+  gpu/                          Zero-copy strict GHFR v2 decoder, WebGL2TerminalRenderer, MiniProgramTerminalAdapter (WebGL 2)
+  wasm/ghosttyWasm.ts           Official ghostty-vt.wasm loader & GhosttyWasmSession (libghostty-vt 1.0.1 C/WASM ABI)
   index.ts                      Top-level barrel exports
-platforms/harmonyos/            Reusable 120Hz HarmonyOS XComponent N-API + ArkTS GPU surface bridge
-scripts/                        build-libghostty-ohos.sh & build-libghostty-android.sh (Zig cross-compile)
+platforms/harmonyos/            Sole source of truth: 120Hz HarmonyOS XComponent N-API + ArkTS GPU surface bridge
+scripts/                        build-libghostty-ohos.sh & build-libghostty-android.sh (Zig 0.17 cross-compile)
 docs/platform-extension.md      HarmonyOS, Mini-Program, WebGL 2 & custom nshm surface integration guide
 example/                        Cross-platform TSX showcase app (pure-TS DemoShell) + E2E test suite
 examples/rust_terminal.rs       Standalone pure-Rust (RS) example exercising ghostty_terminal() & ghostty_provider()
 examples/harmonyos/             HarmonyOS 120Hz Maleoon 916 real-device showcase & benchmark app
-examples/miniprogram/           Ready-to-import WeChat Mini-Program GHFR WebGL 2 / 2D demo
+examples/miniprogram/           Ready-to-import WeChat Mini-Program GHFR v2 WebGL 2 GPU demo
 ```
 
 ---
@@ -92,7 +92,6 @@ nsh-ghostty = "0.1"
 # Features:
 #   default = ["gpu"]   # wgpu 29 Metal/Vulkan/DX12/GLES + swash ligatures + Color Emoji atlas
 #   pty                 # portable-pty non-blocking desktop PTY handle (GhosttyPty)
-#   libghostty-cross    # link cross-compiled libghostty-vt.a on HarmonyOS/Android via GHOSTTY_VT_LIB_DIR
 # nsh-ghostty = { version = "0.1", features = ["pty"] }
 # nsh-ghostty = { version = "0.1", default-features = false } # minimal Canvas-only build
 ```
@@ -241,12 +240,12 @@ const session = new GhosttySession(80, 24, 5000);
 session.setCustomTheme(JSON.stringify({ background: "#1b1433", cursor: "#ff7edb" }));
 session.write("\x1b]133;A\x07$ \x1b]133;B\x07test\r\n\x1b]133;C\x07https://ghostty.org\r\n\x1b]133;D;0\x07");
 
-const packet = session.gpuPacket(); // GHFR v2 binary Uint8Array
+const packet = session.gpuPacket(); // Strict GHFR v2 binary Uint8Array
 const scene = decodeGpuFramePacket(packet);
 session.dispose();
 
-// Browser / WebAssembly: load official ghostty-vt.wasm (or clean JS fallback)
-const wasmSession = await createGhosttyWasmSession({ source: "/ghostty-vt.wasm" });
+// Browser / WebAssembly: load official ghostty-vt.wasm (libghostty-vt 1.0.1 C/WASM ABI)
+const wasmSession = await createGhosttyWasmSession("/ghostty-vt.wasm", 80, 24);
 wasmSession.write("Hello from WebAssembly!\r\n");
 wasmSession.dispose();
 ```
@@ -278,14 +277,14 @@ wasmSession.dispose();
 
 | Platform | VT Engine | GPU / Renderer | Integration |
 | --- | --- | --- | --- |
-| **macOS** (Apple Silicon & Intel) | `libghostty-vt 1.0.1` (prebuilt XCFramework) | `wgpu 29` Metal (2–3 draws/frame) + Canvas | `nsh-ghostty` default + `AppKitWindowHandle` |
+| **macOS** (Apple Silicon & Intel) | `libghostty-vt 1.0.1` (prebuilt XCFramework) | `wgpu 29` Metal (2–3 draws/frame) + Canvas | Unified `PlatformSurface::attach_macos_ns_view` (`AppKitWindowHandle`) |
 | **iOS** | `libghostty-vt 1.0.1` (prebuilt XCFramework) | `wgpu 29` Metal (`UiKitWindowHandle`) + Canvas | Touch scroll, pinch zoom, `<TerminalTouchBar>` |
 | **Windows** | `libghostty-vt 1.0.1` | `wgpu 29` DX12 / Vulkan (`Win32WindowHandle`) + Canvas | Optional `pty` feature |
 | **Linux** | `libghostty-vt 1.0.1` | `wgpu 29` Vulkan (`Wayland` / `Xlib`) + Canvas | Optional `pty` feature |
-| **Android** | `vte-fallback` (default) or `libghostty-vt 1.0.1` via `scripts/build-libghostty-android.sh` + `--features libghostty-cross` | `wgpu 29` Vulkan (`AndroidNdkWindowHandle`) + Canvas | Touch scroll & `<TerminalTouchBar>` |
-| **HarmonyOS** (`nsh-platform-harmonyos`) | `vte-fallback` (default) or `libghostty-vt 1.0.1` via `scripts/build-libghostty-ohos.sh` + `--features libghostty-cross` | `wgpu 29` GLES/Vulkan (`OhosNdkWindowHandle`) via `platforms/harmonyos/` 120Hz `XComponent` | Verified **119.9 FPS** on HUAWEI MateBook Pro Maleoon 916 ([examples/harmonyos/](examples/harmonyos/)) |
-| **Mini-Programs** (WeChat / Alipay) | Remote `GhosttySession.gpuPacket()` or WASM | `WebGL2TerminalRenderer` + automatic Canvas 2D fallback (`GHFR v2`) | Ready-to-import demo in [examples/miniprogram/](examples/miniprogram/) |
-| **Web (`wasm32`)** | Official `ghostty-vt.wasm` (`src/wasm/ghosttyWasm.ts`) or `vte-fallback` | `WebGL2TerminalRenderer` / NSH Web Canvas | Zero native symbol leakage |
+| **Android** | `libghostty-vt 1.0.1` (cross-compiled via `scripts/build-libghostty-android.sh` + `GHOSTTY_VT_LIB_DIR`) | `wgpu 29` Vulkan (`AndroidNdkWindowHandle`) + Canvas | Touch scroll & `<TerminalTouchBar>` |
+| **HarmonyOS** (`nsh-platform-harmonyos`) | `libghostty-vt 1.0.1` (cross-compiled via `scripts/build-libghostty-ohos.sh` + `GHOSTTY_VT_LIB_DIR`) | `wgpu 29` GLES/Vulkan (`OhosNdkWindowHandle`) via `platforms/harmonyos/` 120Hz `XComponent` | Verified **119.9 FPS** on HUAWEI MateBook Pro Maleoon 916 ([examples/harmonyos/](examples/harmonyos/)) |
+| **Mini-Programs** (WeChat / Alipay) | Remote `GhosttySession.gpuPacket()` or `ghostty-vt.wasm` | Pure WebGL 2 GPU (`<canvas type="webgl2">`, strict `GHFR v2`) | Ready-to-import demo in [examples/miniprogram/](examples/miniprogram/) |
+| **Web (`wasm32`)** | Official `ghostty-vt.wasm` (`src/wasm/ghosttyWasm.ts`) | `WebGL2TerminalRenderer` / NSH Web Canvas | Zero native symbol leakage |
 
 See **[docs/platform-extension.md](docs/platform-extension.md)** for full HarmonyOS, Mini-Program, WebGL 2, and custom `nshm` surface integration guides.
 
@@ -368,13 +367,12 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo package --list --allow-dirty
 
-# Multi-platform cross-checks
+# Multi-platform cross-checks (HarmonyOS & Android link official libghostty-vt 1.0.1 via Zig 0.17)
 cargo check --lib --target wasm32-unknown-unknown
-cargo check --lib --target aarch64-unknown-linux-ohos
-
-# Cross-compile official libghostty-vt 1.0.1 for HarmonyOS / Android (requires Zig 0.17)
 ./scripts/build-libghostty-ohos.sh
+GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64" cargo check --lib --target aarch64-unknown-linux-ohos
 ./scripts/build-libghostty-android.sh
+GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-android-arm64-v8a" cargo check --lib --target aarch64-linux-android
 
 # NSH 0.7.0 TSX type-checks & headless E2E suites
 nsh check example && nsh test example/App.test.tsx
@@ -387,4 +385,4 @@ nsh run example
 ## License & Third-Party Attributions
 
 - Licensed under the **[Apache License, Version 2.0](LICENSE)** — see **[NOTICE](NOTICE)**.
-- Complete upstream license attributions (Ghostty / `libghostty-vt 1.0.1` MIT, `ghostty-vt` Apache-2.0/MIT, Native Shell `nsh 0.7.0` Apache-2.0, `wgpu`, `swash`, `portable-pty`, `vte`, etc.) are documented in **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.
+- Complete upstream license attributions (Ghostty / `libghostty-vt 1.0.1` MIT, `ghostty-vt` Apache-2.0/MIT, Native Shell `nsh 0.7.0` Apache-2.0, `wgpu`, `swash`, `portable-pty`, etc.) are documented in **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.

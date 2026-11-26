@@ -1,12 +1,14 @@
 /**
- * Self-contained GHFR (v1 & v2) binary GPU frame packet decoder + WebGL 2 /
- * Canvas 2D terminal renderer for WeChat / Alipay / ByteDance Mini-Programs.
+ * Self-contained GHFR v2 binary GPU frame packet decoder + pure WebGL 2
+ * GPU terminal renderer for WeChat / Alipay / ByteDance Mini-Programs.
  *
- * Zero DOM/window globals — uses Mini-Program Canvas nodes and
- * `wx.createOffscreenCanvas` (or Canvas 2D fallback) directly.
+ * Zero DOM/window globals — renders directly on Mini-Program `<canvas type="webgl2">`
+ * using Pass 1 (instanced quads + analytic underlines), Pass 2 (instanced glyph
+ * texture atlas with Color Emoji), and Pass 3 (3-layer Kitty Graphics inline images).
  */
 
 const GPU_PACKET_MAGIC = "GHFR";
+const GPU_PACKET_VERSION = 2;
 const GPU_PACKET_HEADER_BYTES = 64;
 const GPU_QUAD_STRIDE_BYTES = 48;
 const GPU_GLYPH_RUN_HEADER_BYTES = 36;
@@ -157,6 +159,35 @@ void main() {
   fragColor = vec4(v_color.rgb, v_color.a * alpha);
 }`;
 
+const IMAGE_VERT_GLES3 = `#version 300 es
+precision highp float;
+uniform vec2 u_viewport;
+uniform vec4 u_rect;
+uniform vec4 u_uv_rect;
+out vec2 v_uv;
+void main() {
+  vec2 corners[6] = vec2[6](
+    vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
+    vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0)
+  );
+  vec2 unit = corners[gl_VertexID];
+  vec2 pos = u_rect.xy + unit * u_rect.zw;
+  vec2 ndc = (pos / max(u_viewport, vec2(1.0))) * 2.0 - 1.0;
+  gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
+  v_uv = mix(u_uv_rect.xy, u_uv_rect.zw, unit);
+}`;
+
+const IMAGE_FRAG_GLES3 = `#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 fragColor;
+void main() {
+  vec4 c = texture(u_tex, v_uv);
+  if (c.a <= 0.001) discard;
+  fragColor = c;
+}`;
+
 function encodeUtf8(str) {
   if (typeof TextEncoder !== "undefined") {
     return new TextEncoder().encode(str);
@@ -212,7 +243,7 @@ function decodeUtf8(bytes) {
 }
 
 /**
- * Decodes a binary GHFR v1 or v2 GPU frame packet into a renderable scene object.
+ * Strictly decodes a binary GHFR v2 GPU frame packet into a renderable scene object.
  * Compatible with `native/src/gpu/packet.rs` and `src/gpu/packet.ts`.
  */
 function decodeGpuFramePacket(bytes) {
@@ -226,8 +257,10 @@ function decodeGpuFramePacket(bytes) {
 
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const version = view.getUint16(4, true);
-  if (version !== 1 && version !== 2) {
-    throw new Error(`Unsupported GHFR version ${version}`);
+  if (version !== GPU_PACKET_VERSION) {
+    throw new Error(
+      `Unsupported GHFR packet version ${version} (expected ${GPU_PACKET_VERSION})`,
+    );
   }
   const flags = view.getUint16(6, true);
   const revLo = view.getUint32(8, true);
@@ -313,14 +346,17 @@ function decodeGpuFramePacket(bytes) {
   let postProcessWgsl = null;
 
   // Optional GHFR v2 trailing extension sections (textures, placements, post-process WGSL)
-  // Exact binary layout matches native/src/gpu/packet.rs & src/gpu/packet.ts
-  if (version >= 2 && offset < buf.byteLength) {
+  if (offset < buf.byteLength) {
     if ((flags & PACKET_FLAG.HAS_IMAGES) !== 0 && offset + 8 <= buf.byteLength) {
       const textureCount = view.getUint32(offset, true);
       const placementCount = view.getUint32(offset + 4, true);
       offset += 8;
       // Texture header: 24 bytes (id u32, gen u64, width u32, height u32, rgbaLen u32) + rgba
-      for (let i = 0; i < textureCount && offset + GPU_IMAGE_TEXTURE_HEADER_BYTES <= buf.byteLength; i++) {
+      for (
+        let i = 0;
+        i < textureCount && offset + GPU_IMAGE_TEXTURE_HEADER_BYTES <= buf.byteLength;
+        i++
+      ) {
         const id = view.getUint32(offset, true);
         const genLo = view.getUint32(offset + 4, true);
         const genHi = view.getUint32(offset + 8, true);
@@ -340,7 +376,11 @@ function decodeGpuFramePacket(bytes) {
         });
       }
       // Placement stride: 52 bytes (imageId u32, gen u64, rect 4*f32, uvRect 4*f32, layer u8 + 3 pad, zIndex i32)
-      for (let i = 0; i < placementCount && offset + GPU_IMAGE_PLACEMENT_BYTES <= buf.byteLength; i++) {
+      for (
+        let i = 0;
+        i < placementCount && offset + GPU_IMAGE_PLACEMENT_BYTES <= buf.byteLength;
+        i++
+      ) {
         const imageId = view.getUint32(offset, true);
         const genLo = view.getUint32(offset + 4, true);
         const genHi = view.getUint32(offset + 8, true);
@@ -402,7 +442,13 @@ function decodeGpuFramePacket(bytes) {
 }
 
 /** Encodes a synthetic GHFR v2 demo packet locally so Mini-Program DevTools renders live without a backend. */
-function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-night", userLines = []) {
+function createDemoPacket(
+  cols = 48,
+  rows = 20,
+  revision = 1,
+  themeKey = "tokyo-night",
+  userLines = [],
+) {
   const theme = THEMES[themeKey] || THEMES["tokyo-night"];
   const cellWidth = 8;
   const lineHeight = 18;
@@ -411,7 +457,7 @@ function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-
   const height = rows * lineHeight + padding * 2;
 
   const baseLines = [
-    { text: "👻 nsh-ghostty · WeChat Mini-Program GPU Demo", color: theme.accent, flags: GLYPH_FLAG.BOLD },
+    { text: "👻 nsh-ghostty · WeChat Mini-Program WebGL 2 GPU", color: theme.accent, flags: GLYPH_FLAG.BOLD },
     { text: "Engine: GHFR v2 Binary GPU Frame Packet", color: theme.green, flags: 0 },
     { text: "Color Emoji: 🎨 🚀 🔥 ✨ 🦀 🌈", color: theme.fg, flags: 0 },
     { text: "Ligatures:   -> => != === <= >= :: |>", color: theme.yellow, flags: 0 },
@@ -446,7 +492,7 @@ function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-
     // Block cursor at bottom input row
     {
       rect: [
-        padding + Math.min(cols - 1, (allLines[allLines.length - 1]?.text.length || 0)) * cellWidth,
+        padding + Math.min(cols - 1, allLines[allLines.length - 1]?.text.length || 0) * cellWidth,
         padding + Math.min(rows - 1, allLines.length) * lineHeight,
         cellWidth,
         lineHeight,
@@ -485,7 +531,6 @@ function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-
   for (const r of encodedRuns) {
     totalBytes += GPU_GLYPH_RUN_HEADER_BYTES + r.utf8.byteLength;
   }
-  // v2 image extension: 8 + (24 + rgba.byteLength) (1 texture) + 52 (1 placement)
   totalBytes += 8 + GPU_IMAGE_TEXTURE_HEADER_BYTES + rgba.byteLength + GPU_IMAGE_PLACEMENT_BYTES;
 
   const out = new Uint8Array(totalBytes);
@@ -494,7 +539,7 @@ function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-
   out[1] = 0x48;
   out[2] = 0x46;
   out[3] = 0x52;
-  dv.setUint16(4, 2, true); // GHFR v2
+  dv.setUint16(4, GPU_PACKET_VERSION, true);
   dv.setUint16(6, PACKET_FLAG.LIGATURES | PACKET_FLAG.HAS_IMAGES, true);
   dv.setUint32(8, revision >>> 0, true);
   dv.setUint32(12, Math.floor(revision / 4294967296) >>> 0, true);
@@ -546,10 +591,9 @@ function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-
   }
 
   // Image section (exact GHFR v2 wire layout: texCount, placeCount, textures[], placements[])
-  dv.setUint32(off, 1, true); // 1 texture
-  dv.setUint32(off + 4, 1, true); // 1 placement
+  dv.setUint32(off, 1, true);
+  dv.setUint32(off + 4, 1, true);
   off += 8;
-  // Texture (24 bytes header + RGBA pixels)
   dv.setUint32(off, 1, true); // id
   dv.setUint32(off + 4, 1, true); // gen lo
   dv.setUint32(off + 8, 0, true); // gen hi
@@ -559,7 +603,6 @@ function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-
   off += GPU_IMAGE_TEXTURE_HEADER_BYTES;
   out.set(rgba, off);
   off += rgba.byteLength;
-  // Placement (52 bytes: imageId u32, gen u64, rect 4*f32, uvRect 4*f32, layer u8 + 3 pad, zIndex i32)
   dv.setUint32(off, 1, true); // imageId
   dv.setUint32(off + 4, 1, true); // gen lo
   dv.setUint32(off + 8, 0, true); // gen hi
@@ -581,199 +624,250 @@ function createDemoPacket(cols = 48, rows = 20, revision = 1, themeKey = "tokyo-
   return out;
 }
 
-function rgbaCss(c) {
-  const r = Math.round(Math.max(0, Math.min(1, c[0])) * 255);
-  const g = Math.round(Math.max(0, Math.min(1, c[1])) * 255);
-  const b = Math.round(Math.max(0, Math.min(1, c[2])) * 255);
-  const a = Math.max(0, Math.min(1, c[3]));
-  return `rgba(${r},${g},${b},${a})`;
+function compileProgram(gl, vertSrc, fragSrc) {
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = typeof gl.getShaderInfoLog === "function" ? gl.getShaderInfoLog(sh) : "";
+      gl.deleteShader(sh);
+      throw new Error(`WebGL 2 shader compile failed: ${log || "unknown error"}`);
+    }
+    return sh;
+  };
+  const vs = compile(gl.VERTEX_SHADER, vertSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+  const program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const log = typeof gl.getProgramInfoLog === "function" ? gl.getProgramInfoLog(program) : "";
+    gl.deleteProgram(program);
+    throw new Error(`WebGL 2 program link failed: ${log || "unknown error"}`);
+  }
+  return program;
 }
 
-/** Renders a decoded GHFR scene onto a Mini-Program Canvas 2D context (universal fallback). */
-function renderScene2D(ctx, scene, dpr, fontSize) {
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.fillStyle = rgbaCss(scene.clearColor);
-  ctx.fillRect(0, 0, scene.width, scene.height);
-
-  for (const q of scene.quads) {
-    const [x, y, w, h] = q.rect;
-    ctx.fillStyle = rgbaCss(q.color);
-    ctx.strokeStyle = rgbaCss(q.color);
-    if (q.kind === QUAD_KIND.HOLLOW_BORDER) {
-      ctx.lineWidth = Math.max(1, q.params[0] || 1.5);
-      ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
-    } else if (q.kind === QUAD_KIND.CURLY_UNDERLINE) {
-      const wl = Math.max(4, q.params[1] || 7);
-      const mid = y + h * 0.5;
-      const amp = Math.max(1, h * 0.35);
-      ctx.lineWidth = Math.max(1, q.params[0] || 1.2);
-      ctx.beginPath();
-      for (let dx = 0; dx <= w; dx += 2) {
-        const py = mid + Math.sin((dx / wl) * Math.PI * 2) * amp;
-        if (dx === 0) ctx.moveTo(x + dx, py);
-        else ctx.lineTo(x + dx, py);
-      }
-      ctx.stroke();
-    } else {
-      ctx.fillRect(x, y, w, h);
-    }
-  }
-
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "left";
-  for (const run of scene.glyphRuns) {
-    const bold = (run.flags & GLYPH_FLAG.BOLD) !== 0 ? "bold " : "";
-    const italic = (run.flags & GLYPH_FLAG.ITALIC) !== 0 ? "italic " : "";
-    ctx.font = `${italic}${bold}${fontSize}px Menlo, Consolas, monospace`;
-    ctx.fillStyle = rgbaCss(run.color);
-    ctx.globalAlpha = (run.flags & GLYPH_FLAG.FAINT) !== 0 ? 0.55 : 1.0;
-    ctx.fillText(run.text, run.x, run.y + scene.lineHeight * 0.5);
-  }
-  ctx.globalAlpha = 1.0;
-
-  // Render embedded Kitty inline RGBA placements
-  const texById = new Map();
-  for (const t of scene.imageTextures) {
-    texById.set(`${t.id}:${t.generation}`, t);
-  }
-  for (const img of scene.images) {
-    const tex = texById.get(`${img.imageId}:${img.imageGeneration}`);
-    if (!tex) continue;
-    const [rx, ry, rw, rh] = img.rect;
-    const cellW = rw / tex.width;
-    const cellH = rh / tex.height;
-    for (let ty = 0; ty < tex.height; ty++) {
-      for (let tx = 0; tx < tex.width; tx++) {
-        const idx = (ty * tex.width + tx) * 4;
-        ctx.fillStyle = `rgba(${tex.rgba[idx]},${tex.rgba[idx + 1]},${tex.rgba[idx + 2]},${tex.rgba[idx + 3] / 255})`;
-        ctx.fillRect(rx + tx * cellW, ry + ty * cellH, Math.ceil(cellW), Math.ceil(cellH));
-      }
-    }
-  }
-
-  ctx.restore();
-}
-
-/** Creates a lightweight WebGL 2 instanced quad renderer (with 2D text composite / fallback). */
+/**
+ * Creates a pure WebGL 2 GPU renderer for Mini-Program `<canvas type="webgl2">` nodes.
+ * Throws if WebGL 2 is unavailable.
+ */
 function createMiniProgramRenderer(canvas, options = {}) {
   const dpr = options.dpr || 2;
   const fontSize = options.fontSize || 13;
+  const createOffscreenCanvas =
+    typeof options.createOffscreenCanvas === "function" ? options.createOffscreenCanvas : null;
 
-  let gl = null;
-  let quadProgram = null;
-  let quadVao = null;
-  let quadVbo = null;
-  let uViewport = null;
+  const gl =
+    canvas && typeof canvas.getContext === "function"
+      ? canvas.getContext("webgl2", {
+          alpha: false,
+          antialias: false,
+          preserveDrawingBuffer: false,
+        })
+      : null;
 
-  if (options.preferWebGL2 !== false) {
-    try {
-      gl = canvas.getContext("webgl2", {
-        alpha: false,
-        antialias: false,
-        preserveDrawingBuffer: false,
-      });
-    } catch (_) {
-      gl = null;
-    }
+  if (!gl) {
+    throw new Error('WebGL 2 context is unavailable; <canvas type="webgl2"> is required');
   }
 
-  if (gl) {
-    const compile = (type, src) => {
-      const sh = gl.createShader(type);
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        gl.deleteShader(sh);
-        return null;
-      }
-      return sh;
-    };
-    const vs = compile(gl.VERTEX_SHADER, QUAD_VERT_GLES3);
-    const fs = compile(gl.FRAGMENT_SHADER, QUAD_FRAG_GLES3);
-    if (vs && fs) {
-      quadProgram = gl.createProgram();
-      gl.attachShader(quadProgram, vs);
-      gl.attachShader(quadProgram, fs);
-      gl.linkProgram(quadProgram);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      if (gl.getProgramParameter(quadProgram, gl.LINK_STATUS)) {
-        uViewport = gl.getUniformLocation(quadProgram, "u_viewport");
-        quadVao = gl.createVertexArray();
-        quadVbo = gl.createBuffer();
-        gl.bindVertexArray(quadVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 48, 0);
-        gl.vertexAttribDivisor(0, 1);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 48, 16);
-        gl.vertexAttribDivisor(1, 1);
-        gl.enableVertexAttribArray(2);
-        gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 48, 32);
-        gl.vertexAttribDivisor(2, 1);
-        gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
-        gl.vertexAttribDivisor(3, 1);
-        gl.bindVertexArray(null);
-      } else {
-        gl = null;
-      }
+  const quadProgram = compileProgram(gl, QUAD_VERT_GLES3, QUAD_FRAG_GLES3);
+  const uQuadViewport = gl.getUniformLocation(quadProgram, "u_viewport");
+  const quadVao = gl.createVertexArray();
+  const quadVbo = gl.createBuffer();
+  gl.bindVertexArray(quadVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 48, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 48, 16);
+  gl.vertexAttribDivisor(1, 1);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 48, 32);
+  gl.vertexAttribDivisor(2, 1);
+  gl.enableVertexAttribArray(3);
+  gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
+  gl.vertexAttribDivisor(3, 1);
+  gl.bindVertexArray(null);
+
+  const imageProgram = compileProgram(gl, IMAGE_VERT_GLES3, IMAGE_FRAG_GLES3);
+  const uImgViewport = gl.getUniformLocation(imageProgram, "u_viewport");
+  const uImgRect = gl.getUniformLocation(imageProgram, "u_rect");
+  const uImgUvRect = gl.getUniformLocation(imageProgram, "u_uv_rect");
+  const uImgTex = gl.getUniformLocation(imageProgram, "u_tex");
+  const emptyVao = gl.createVertexArray();
+
+  // Optional offscreen glyph rasterization layer uploaded to a WebGL 2 texture
+  let textTex = null;
+  let textCanvas = null;
+  let textCtx = null;
+  const kittyTextures = new Map();
+
+  function uploadTexture2D(tex, width, height, source) {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (source instanceof Uint8Array) {
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        width,
+        height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        source,
+      );
     } else {
-      gl = null;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     }
   }
 
-  const ctx2d = gl ? null : canvas.getContext("2d");
+  function drawTexturedQuad(tex, viewportW, viewportH, rect, uvRect) {
+    gl.useProgram(imageProgram);
+    gl.uniform2f(uImgViewport, viewportW, viewportH);
+    gl.uniform4f(uImgRect, rect[0], rect[1], rect[2], rect[3]);
+    gl.uniform4f(uImgUvRect, uvRect[0], uvRect[1], uvRect[2], uvRect[3]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(uImgTex, 0);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindVertexArray(null);
+  }
+
+  function renderGlyphLayer(scene) {
+    if (!createOffscreenCanvas || scene.glyphRuns.length === 0) return;
+    const pxW = Math.max(1, Math.ceil(scene.width * dpr));
+    const pxH = Math.max(1, Math.ceil(scene.height * dpr));
+    if (!textCanvas || textCanvas.width !== pxW || textCanvas.height !== pxH) {
+      textCanvas = createOffscreenCanvas(pxW, pxH);
+      textCtx = textCanvas ? textCanvas.getContext("2d") : null;
+    }
+    if (!textCtx) return;
+    textCtx.save();
+    textCtx.setTransform(1, 0, 0, 1, 0, 0);
+    textCtx.clearRect(0, 0, pxW, pxH);
+    textCtx.scale(dpr, dpr);
+    textCtx.textBaseline = "middle";
+    textCtx.textAlign = "left";
+    for (const run of scene.glyphRuns) {
+      const bold = (run.flags & GLYPH_FLAG.BOLD) !== 0 ? "bold " : "";
+      const italic = (run.flags & GLYPH_FLAG.ITALIC) !== 0 ? "italic " : "";
+      const r = Math.round(Math.max(0, Math.min(1, run.color[0])) * 255);
+      const g = Math.round(Math.max(0, Math.min(1, run.color[1])) * 255);
+      const b = Math.round(Math.max(0, Math.min(1, run.color[2])) * 255);
+      const a = Math.max(0, Math.min(1, run.color[3]));
+      textCtx.font = `${italic}${bold}${fontSize}px Menlo, Consolas, monospace`;
+      textCtx.fillStyle = `rgba(${r},${g},${b},${a})`;
+      textCtx.globalAlpha = (run.flags & GLYPH_FLAG.FAINT) !== 0 ? 0.55 : 1.0;
+      textCtx.fillText(run.text, run.x, run.y + scene.lineHeight * 0.5);
+    }
+    textCtx.restore();
+    if (!textTex) {
+      textTex = gl.createTexture();
+    }
+    uploadTexture2D(textTex, pxW, pxH, textCanvas);
+    drawTexturedQuad(textTex, scene.width, scene.height, [0, 0, scene.width, scene.height], [0, 0, 1, 1]);
+  }
+
+  function syncKittyTextures(scene) {
+    for (const t of scene.imageTextures) {
+      const key = `${t.id}:${t.generation}`;
+      if (!kittyTextures.has(key)) {
+        const tex = gl.createTexture();
+        uploadTexture2D(tex, t.width, t.height, t.rgba);
+        kittyTextures.set(key, tex);
+      }
+    }
+  }
+
+  function renderKittyLayer(scene, targetLayer) {
+    for (const img of scene.images) {
+      if (img.layer !== targetLayer) continue;
+      const tex = kittyTextures.get(`${img.imageId}:${img.imageGeneration}`);
+      if (!tex) continue;
+      drawTexturedQuad(tex, scene.width, scene.height, img.rect, img.uvRect);
+    }
+  }
 
   return {
-    backend: gl ? "webgl2" : ctx2d ? "canvas2d" : "none",
+    backend: "webgl2",
     renderPacket(packetBytes) {
       const scene = decodeGpuFramePacket(packetBytes);
-      if (gl && quadProgram) {
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-        gl.clearColor(
-          scene.clearColor[0],
-          scene.clearColor[1],
-          scene.clearColor[2],
-          scene.clearColor[3],
-        );
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        if (scene.quadCount > 0) {
-          gl.useProgram(quadProgram);
-          gl.uniform2f(uViewport, scene.width, scene.height);
-          gl.bindVertexArray(quadVao);
-          gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
-          gl.bufferData(gl.ARRAY_BUFFER, scene.quadBytes, gl.STREAM_DRAW);
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, scene.quadCount);
-          gl.bindVertexArray(null);
-        }
-      } else if (ctx2d) {
-        renderScene2D(ctx2d, scene, dpr, fontSize);
+      syncKittyTextures(scene);
+
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(
+        scene.clearColor[0],
+        scene.clearColor[1],
+        scene.clearColor[2],
+        scene.clearColor[3],
+      );
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      // Pass 3a: Kitty images below background
+      renderKittyLayer(scene, IMAGE_LAYER.BELOW_BACKGROUND);
+
+      // Pass 1: Instanced quads (backgrounds, underlines, cursor, scrollbar)
+      if (scene.quadCount > 0) {
+        gl.useProgram(quadProgram);
+        gl.uniform2f(uQuadViewport, scene.width, scene.height);
+        gl.bindVertexArray(quadVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, scene.quadBytes, gl.STREAM_DRAW);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, scene.quadCount);
+        gl.bindVertexArray(null);
       }
+
+      // Pass 3b: Kitty images below text
+      renderKittyLayer(scene, IMAGE_LAYER.BELOW_TEXT);
+
+      // Pass 2: Glyph texture layer
+      renderGlyphLayer(scene);
+
+      // Pass 3c: Kitty images above text
+      renderKittyLayer(scene, IMAGE_LAYER.ABOVE_TEXT);
+
       return scene;
     },
     dispose() {
-      if (gl) {
-        if (quadVbo) gl.deleteBuffer(quadVbo);
-        if (quadVao) gl.deleteVertexArray(quadVao);
-        if (quadProgram) gl.deleteProgram(quadProgram);
+      if (textTex) gl.deleteTexture(textTex);
+      for (const tex of kittyTextures.values()) {
+        gl.deleteTexture(tex);
       }
+      kittyTextures.clear();
+      if (quadVbo) gl.deleteBuffer(quadVbo);
+      if (quadVao) gl.deleteVertexArray(quadVao);
+      if (emptyVao) gl.deleteVertexArray(emptyVao);
+      if (quadProgram) gl.deleteProgram(quadProgram);
+      if (imageProgram) gl.deleteProgram(imageProgram);
     },
   };
 }
 
 module.exports = {
   GPU_PACKET_MAGIC,
+  GPU_PACKET_VERSION,
+  IMAGE_LAYER,
   QUAD_KIND,
   GLYPH_FLAG,
   PACKET_FLAG,
   THEMES,
   QUAD_VERT_GLES3,
   QUAD_FRAG_GLES3,
+  IMAGE_VERT_GLES3,
+  IMAGE_FRAG_GLES3,
   decodeGpuFramePacket,
   createDemoPacket,
   createMiniProgramRenderer,

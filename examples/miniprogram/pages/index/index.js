@@ -14,8 +14,7 @@ const VIRTUAL_KEY_MAP = {
 
 Page({
   data: {
-    canvasType: "2d",
-    backendLabel: "Initializing…",
+    backendLabel: "WebGL 2 GPU",
     fpsLabel: "Ready",
     streamMode: "demo",
     themeIndex: 0,
@@ -37,7 +36,7 @@ Page({
     this._renderer = null;
     this._canvas = null;
     this._touchStartY = 0;
-    this._mountCanvas("webgl2");
+    this._mountCanvas();
   },
 
   onUnload() {
@@ -48,46 +47,50 @@ Page({
     }
   },
 
-  _mountCanvas(targetType) {
-    this.setData({ canvasType: targetType }, () => {
-      const query = wx.createSelectorQuery();
-      query
-        .select("#ghosttyCanvas")
-        .fields({ node: true, size: true })
-        .exec((res) => {
-          const entry = res && res[0];
-          if (!entry || !entry.node) {
-            if (targetType === "webgl2") {
-              this._mountCanvas("2d");
-            }
-            return;
-          }
-          const dpr = wx.getWindowInfo ? wx.getWindowInfo().pixelRatio : 2;
-          const canvas = entry.node;
-          canvas.width = Math.max(1, Math.floor(entry.width * dpr));
-          canvas.height = Math.max(1, Math.floor(entry.height * dpr));
-          this._canvas = canvas;
-          this._cols = Math.max(20, Math.floor((entry.width - 20) / 8));
-          this._rows = Math.max(10, Math.floor((entry.height - 20) / 18));
+  _mountCanvas() {
+    const query = wx.createSelectorQuery();
+    query
+      .select("#ghosttyCanvas")
+      .fields({ node: true, size: true })
+      .exec((res) => {
+        const entry = res && res[0];
+        if (!entry || !entry.node) {
+          this.setData({
+            backendLabel: "WebGL 2 Unavailable",
+            statusText: "Failed to acquire <canvas type=\"webgl2\"> node",
+          });
+          return;
+        }
+        const dpr = wx.getWindowInfo ? wx.getWindowInfo().pixelRatio : 2;
+        const canvas = entry.node;
+        canvas.width = Math.max(1, Math.floor(entry.width * dpr));
+        canvas.height = Math.max(1, Math.floor(entry.height * dpr));
+        this._canvas = canvas;
+        this._cols = Math.max(20, Math.floor((entry.width - 20) / 8));
+        this._rows = Math.max(10, Math.floor((entry.height - 20) / 18));
 
+        try {
           const renderer = terminal.createMiniProgramRenderer(canvas, {
             dpr,
             fontSize: 13,
-            preferWebGL2: targetType === "webgl2",
+            createOffscreenCanvas:
+              typeof wx.createOffscreenCanvas === "function"
+                ? (w, h) => wx.createOffscreenCanvas({ type: "2d", width: w, height: h })
+                : null,
           });
-          if (renderer.backend === "none" && targetType === "webgl2") {
-            this._mountCanvas("2d");
-            return;
-          }
-
           this._renderer = renderer;
           this.setData({
-            backendLabel: renderer.backend === "webgl2" ? "WebGL 2 GPU" : "Canvas 2D",
+            backendLabel: "WebGL 2 GPU",
             gridLabel: `${this._cols}×${this._rows}`,
           });
           this._renderDemoFrame();
-        });
-    });
+        } catch (err) {
+          this.setData({
+            backendLabel: "WebGL 2 Unavailable",
+            statusText: err && err.message ? err.message : "WebGL 2 initialization failed",
+          });
+        }
+      });
   },
 
   _renderDemoFrame() {

@@ -39,11 +39,11 @@
     </button>
   </view>
 
-  <!-- Hardware WebGL 2 Canvas (preferred GPU path, auto-fallback to 2D canvas) -->
+  <!-- Hardware WebGL 2 GPU Canvas -->
   <view class="canvas-wrap">
     <canvas
       id="ghosttyCanvas"
-      type="{{canvasType}}"
+      type="webgl2"
       class="terminal-canvas"
       bindtouchstart="onTouchStart"
       bindtouchmove="onTouchMove"

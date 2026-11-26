@@ -356,13 +356,7 @@ pub fn infer_unshifted_codepoint(code: &str, key: &str) -> Option<char> {
 
 /// Convert NSH [`Modifiers`] (plus optional DOM `code` side hint) into
 /// `ghostty_vt::key::Mods`.
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn to_ghostty_mods(mods: Modifiers, code: &str) -> ghostty_vt::key::Mods {
     use ghostty_vt::key::Mods;
     let mut out = Mods::empty();
@@ -395,13 +389,7 @@ pub fn to_ghostty_mods(mods: Modifiers, code: &str) -> ghostty_vt::key::Mods {
 
 /// Map a DOM `KeyboardEvent.code` (falling back to logical `key`) to a
 /// `ghostty_vt::key::Key`.
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn dom_to_ghostty_key(code: &str, key: &str) -> ghostty_vt::key::Key {
     use ghostty_vt::key::Key;
 
@@ -646,13 +634,7 @@ pub fn dom_to_ghostty_key(code: &str, key: &str) -> ghostty_vt::key::Key {
 }
 
 /// Build a `ghostty_vt::key::Event` from normalized DOM key parameters.
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(
-        any(target_env = "ohos", target_os = "android"),
-        not(feature = "libghostty-cross")
-    )
-)))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_ghostty_key_event(
     key: &str,
     code: &str,

@@ -562,6 +562,14 @@ impl GhosttyPty {
             cmd.cwd(dir);
         }
         cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "nsh-ghostty");
+        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        if std::env::var_os("LANG").is_none()
+            && std::env::var_os("LC_ALL").is_none()
+            && std::env::var_os("LC_CTYPE").is_none()
+        {
+            cmd.env("LANG", "en_US.UTF-8");
+        }
         if let Ok(terminfo) = ghostty_vt::terminfo::dir() {
             cmd.env("TERM", ghostty_vt::terminfo::TERM);
             cmd.env("TERMINFO", terminfo);

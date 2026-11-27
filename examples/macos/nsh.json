@@ -1,0 +1,28 @@
+{
+  "name": "Ghostty NSH",
+  "id": "dev.nshghostty.macos",
+  "version": "0.1.0",
+  "build": 1,
+  "nsh": ">=0.7",
+  "appearance": "dark",
+  "capabilities": {
+    "application": true,
+    "clipboard": true,
+    "openUrl": {
+      "schemes": ["http", "https", "mailto"]
+    }
+  },
+  "window": {
+    "title": "Ghostty NSH",
+    "defaultSize": {
+      "width": 1080,
+      "height": 700
+    }
+  },
+  "rust": ["../..", "native"],
+  "resolve": {
+    "alias": {
+      "nsh-ghostty": "../../src/index.ts"
+    }
+  }
+}

@@ -269,7 +269,7 @@ impl FontSet {
     fn load_system_monospace() -> Self {
         #[cfg(any(target_env = "ohos", target_os = "android"))]
         {
-            return Self::load_ohos_or_android_fonts();
+            Self::load_ohos_or_android_fonts()
         }
 
         #[cfg(not(any(target_env = "ohos", target_os = "android")))]

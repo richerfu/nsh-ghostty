@@ -175,6 +175,8 @@ struct UploadCacheKey {
     scale_bits: u32,
     linearize_srgb: bool,
     ligatures: bool,
+    clear_color_bits: [u32; 4],
+    color_hash: u64,
     quad_count: usize,
     run_count: usize,
     text_bytes: usize,
@@ -499,10 +501,11 @@ impl WgpuTerminalRenderer {
 
         let (target_format, surface_config) = if let Some(ref surf) = surface {
             let caps = surf.get_capabilities(&adapter);
+            // Prefer non-sRGB Unorm swapchain formats (`Bgra8Unorm` on Metal/DX12/Vulkan,
+            // `Rgba8Unorm` on GLES/HarmonyOS/Android) so GPU hardware blends `swash` grayscale
+            // glyph coverage in perceptual sRGB space — matching Apple CoreGraphics / Ghostty
+            // `alpha-blending=native` and avoiding linear-light dark-on-light glyph washout.
             let format = if info.backend == wgpu::Backend::Gl {
-                // On OpenGL ES / EGL (HarmonyOS Maleoon & Android), prefer non-sRGB Rgba8Unorm
-                // so eglCreateWindowSurface avoids EGL_GL_COLORSPACE_SRGB config mismatches;
-                // our WGSL shaders automatically match via `viewport.w = is_srgb`.
                 caps.formats
                     .iter()
                     .copied()
@@ -514,9 +517,16 @@ impl WgpuTerminalRenderer {
                 caps.formats
                     .iter()
                     .copied()
-                    .find(|f| f.is_srgb())
+                    .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm)
+                    .or_else(|| {
+                        caps.formats
+                            .iter()
+                            .copied()
+                            .find(|f| *f == wgpu::TextureFormat::Rgba8Unorm)
+                    })
+                    .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
                     .or_else(|| caps.formats.first().copied())
-                    .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb)
+                    .unwrap_or(wgpu::TextureFormat::Bgra8Unorm)
             };
             let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
                 wgpu::PresentMode::Mailbox
@@ -532,8 +542,10 @@ impl WgpuTerminalRenderer {
             };
             let alpha_mode = caps
                 .alpha_modes
-                .first()
+                .iter()
                 .copied()
+                .find(|m| *m == wgpu::CompositeAlphaMode::Opaque)
+                .or_else(|| caps.alpha_modes.first().copied())
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto);
             let cfg = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -548,7 +560,7 @@ impl WgpuTerminalRenderer {
             surf.configure(&device, &cfg);
             (format, Some(cfg))
         } else {
-            (wgpu::TextureFormat::Rgba8UnormSrgb, None)
+            (wgpu::TextureFormat::Rgba8Unorm, None)
         };
 
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -867,7 +879,7 @@ impl WgpuTerminalRenderer {
             .surface_config
             .as_ref()
             .map(|c| c.format)
-            .unwrap_or(wgpu::TextureFormat::Rgba8UnormSrgb);
+            .unwrap_or(wgpu::TextureFormat::Rgba8Unorm);
 
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = self
@@ -919,12 +931,12 @@ impl WgpuTerminalRenderer {
         let phys_h = (logical_h * scale).round().max(1.0) as u32;
 
         self.sync_scene_post_process(scene);
-        let target_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let target_format = wgpu::TextureFormat::Rgba8Unorm;
         self.ensure_pipelines(target_format);
         self.ensure_offscreen(phys_w, phys_h);
 
         let (quad_count, glyph_count, image_count, _uploaded) =
-            self.prepare_scene_buffers(scene, scale, true);
+            self.prepare_scene_buffers(scene, scale, false);
 
         let mut encoder = self
             .device
@@ -941,14 +953,14 @@ impl WgpuTerminalRenderer {
                     &mut encoder,
                     &inter.view,
                     scene.clear_color,
-                    true,
+                    false,
                     quad_count,
                     glyph_count,
                 )
             };
             let target = self.offscreen.as_ref().expect("offscreen initialized");
             draws +=
-                self.encode_post_process_pass(&mut encoder, &target.view, phys_w, phys_h, true);
+                self.encode_post_process_pass(&mut encoder, &target.view, phys_w, phys_h, false);
             draws
         } else {
             let target = self.offscreen.as_ref().expect("offscreen initialized");
@@ -956,7 +968,7 @@ impl WgpuTerminalRenderer {
                 &mut encoder,
                 &target.view,
                 scene.clear_color,
-                true,
+                false,
                 quad_count,
                 glyph_count,
             )
@@ -1042,12 +1054,12 @@ impl WgpuTerminalRenderer {
         let phys_h = (logical_h * scale).round().max(1.0) as u32;
 
         self.sync_scene_post_process(scene);
-        let target_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let target_format = wgpu::TextureFormat::Rgba8Unorm;
         self.ensure_pipelines(target_format);
         self.ensure_offscreen(phys_w, phys_h);
 
         let (quad_count, glyph_count, image_count, uploaded_scene) =
-            self.prepare_scene_buffers(scene, scale, true);
+            self.prepare_scene_buffers(scene, scale, false);
 
         let mut encoder = self
             .device
@@ -1063,14 +1075,14 @@ impl WgpuTerminalRenderer {
                     &mut encoder,
                     &inter.view,
                     scene.clear_color,
-                    true,
+                    false,
                     quad_count,
                     glyph_count,
                 )
             };
             let target = self.offscreen.as_ref().expect("offscreen initialized");
             draws +=
-                self.encode_post_process_pass(&mut encoder, &target.view, phys_w, phys_h, true);
+                self.encode_post_process_pass(&mut encoder, &target.view, phys_w, phys_h, false);
             draws
         } else {
             let target = self.offscreen.as_ref().expect("offscreen initialized");
@@ -1078,7 +1090,7 @@ impl WgpuTerminalRenderer {
                 &mut encoder,
                 &target.view,
                 scene.clear_color,
-                true,
+                false,
                 quad_count,
                 glyph_count,
             )
@@ -1167,7 +1179,7 @@ impl WgpuTerminalRenderer {
         self.sync_scene_post_process(scene);
         let use_post = self.post_process.is_some();
         let main_format = if use_post {
-            wgpu::TextureFormat::Rgba8UnormSrgb
+            wgpu::TextureFormat::Rgba8Unorm
         } else {
             format
         };
@@ -1226,7 +1238,7 @@ impl WgpuTerminalRenderer {
                     &mut encoder,
                     &inter.view,
                     scene.clear_color,
-                    true,
+                    false,
                     quad_count,
                     glyph_count,
                 )
@@ -1312,7 +1324,7 @@ impl WgpuTerminalRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -1366,7 +1378,7 @@ impl WgpuTerminalRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -1397,6 +1409,13 @@ impl WgpuTerminalRenderer {
         self.frame_counter = self.frame_counter.saturating_add(1);
         let text_bytes: usize = scene.glyph_runs.iter().map(|r| r.text.len()).sum();
         let image_hash = compute_image_hash(scene);
+        let color_hash = compute_color_hash(scene);
+        let clear_color_bits = [
+            scene.clear_color[0].to_bits(),
+            scene.clear_color[1].to_bits(),
+            scene.clear_color[2].to_bits(),
+            scene.clear_color[3].to_bits(),
+        ];
         let upload_key = UploadCacheKey {
             revision: scene.revision,
             width_bits: scene.width.to_bits(),
@@ -1404,6 +1423,8 @@ impl WgpuTerminalRenderer {
             scale_bits: scale.to_bits(),
             linearize_srgb,
             ligatures: scene.ligatures,
+            clear_color_bits,
+            color_hash,
             quad_count: scene.quads.len(),
             run_count: scene.glyph_runs.len(),
             text_bytes,
@@ -1473,7 +1494,12 @@ impl WgpuTerminalRenderer {
             );
 
             for sg in &shaped.glyphs {
-                let mut entry = if let Some(font_id) = sg.font_id {
+                // Valid non-zero OpenType glyph IDs with empty bitmaps (e.g. JetBrains Mono /
+                // Fira Code contextual ligature spacer glyphs in `!=` and `===`) must remain
+                // empty rather than falling back to ASCII character rasterization.
+                let entry = if let Some(font_id) = sg.font_id
+                    && sg.glyph_id != 0
+                {
                     self.atlas.rasterize_glyph_id(
                         font_id,
                         sg.glyph_id,
@@ -1485,15 +1511,6 @@ impl WgpuTerminalRenderer {
                     let key = GlyphKey::new(sg.fallback_char, bold, italic, font_px);
                     self.atlas.rasterize(key)
                 };
-
-                if entry.size[0] <= 0.0
-                    && entry.size[1] <= 0.0
-                    && sg.fallback_char != ' '
-                    && !sg.fallback_char.is_control()
-                {
-                    let key = GlyphKey::new(sg.fallback_char, bold, italic, font_px);
-                    entry = self.atlas.rasterize(key);
-                }
 
                 if entry.size[0] > 0.0 && entry.size[1] > 0.0 {
                     let cell_x = run.x + (sg.cell_offset as f32) * scene.cell_width;
@@ -1957,6 +1974,30 @@ pub fn probe_gpu_backend() -> Option<String> {
             ))
         })
         .clone()
+}
+
+fn compute_color_hash(scene: &GpuScene) -> u64 {
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for c in scene.clear_color {
+        h ^= u64::from(c.to_bits());
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    for q in &scene.quads {
+        for c in q.color {
+            h ^= u64::from(c.to_bits());
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+    }
+    for r in &scene.glyph_runs {
+        for c in r.color {
+            h ^= u64::from(c.to_bits());
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h ^= u64::from(r.flags);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
 }
 
 fn compute_image_hash(scene: &GpuScene) -> u64 {

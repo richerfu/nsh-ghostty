@@ -370,10 +370,13 @@ fn fs_main(in: ImageOut) -> @location(0) vec4<f32> {
 /// or `<GhosttyTerminal postProcessShader={...} />`.
 pub const POST_PROCESS_CRT_WGSL: &str = r#"
 fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32> {
-    let scan = 0.92 + 0.08 * sin(uv.y * 960.0 + time * 1.5);
+    let luma = dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let light_mix = smoothstep(0.45, 0.85, luma);
+    let damp = mix(1.0, 0.22, light_mix);
+    let scan = 1.0 - (0.08 * damp) * (0.5 - 0.5 * sin(uv.y * 960.0 + time * 1.5));
     let centered = uv * 2.0 - vec2<f32>(1.0, 1.0);
-    let vig = clamp(1.0 - dot(centered, centered) * 0.14, 0.72, 1.0);
-    let tint = vec3<f32>(1.02, 1.0, 0.97);
+    let vig = clamp(1.0 - dot(centered, centered) * (0.14 * damp), 1.0 - 0.28 * damp, 1.0);
+    let tint = mix(vec3<f32>(1.02, 1.0, 0.97), vec3<f32>(1.0, 0.996, 0.99), light_mix);
     let rgb = clamp(color.rgb * scan * vig * tint, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(rgb, color.a);
 }
@@ -402,14 +405,6 @@ struct PostOut {{
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
 }};
-
-fn pp_linear_to_srgb(c: f32) -> f32 {{
-    let clamped = clamp(c, 0.0, 1.0);
-    if clamped <= 0.0031308 {{
-        return clamped * 12.92;
-    }}
-    return 1.055 * pow(clamped, 1.0 / 2.4) - 0.055;
-}}
 
 fn pp_srgb_to_linear(c: f32) -> f32 {{
     let clamped = clamp(c, 0.0, 1.0);
@@ -440,16 +435,9 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> PostOut {{
 
 @fragment
 fn fs_main(in: PostOut) -> @location(0) vec4<f32> {{
-    // t_scene is Rgba8UnormSrgb, so hardware textureSample returns linear RGB.
-    // Convert to intuitive sRGB for user post_process(), then convert back if target is sRGB.
+    // t_scene is Rgba8Unorm storing perceptual sRGB directly for crisp sRGB glyph blending.
     let sampled = textureSample(t_scene, s_scene, in.uv);
-    let srgb_in = vec4<f32>(
-        pp_linear_to_srgb(sampled.r),
-        pp_linear_to_srgb(sampled.g),
-        pp_linear_to_srgb(sampled.b),
-        sampled.a,
-    );
-    let processed = post_process(in.uv, srgb_in, u_post.params.z);
+    let processed = post_process(in.uv, sampled, u_post.params.z);
     if u_post.params.w > 0.5 {{
         return vec4<f32>(
             pp_srgb_to_linear(processed.r),

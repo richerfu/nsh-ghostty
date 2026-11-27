@@ -2054,6 +2054,7 @@ pub fn GhosttyTerminal(
         effect(move || {
             let resolved = resolved_theme.get();
             s.engine.borrow_mut().set_theme(resolved);
+            *s.cached_frame.borrow_mut() = None;
             s.bump_rev(false);
         });
     }

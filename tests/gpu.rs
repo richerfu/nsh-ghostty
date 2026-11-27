@@ -747,3 +747,90 @@ fn wgpu_metal_color_emoji_kitty_graphics_3_layers_ligatures_and_post_process_sha
         "clearing post-process shader must restore exact baseline output"
     );
 }
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[test]
+fn wgpu_metal_light_theme_srgb_blending_theme_switch_and_adaptive_crt() {
+    use nsh_ghostty::gpu::WgpuTerminalRenderer;
+    let _gpu_guard = METAL_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mut renderer =
+        WgpuTerminalRenderer::new_headless().expect("headless wgpu renderer initializes");
+
+    let dark_theme = TerminalTheme::from_name(TerminalThemeName::TokyoNight, true);
+    let light_theme = TerminalTheme::from_name(TerminalThemeName::GhosttyLight, false);
+
+    let mut eng = GhosttyEngine::new(40, 6, 100, dark_theme.clone());
+    eng.feed("Hello Light -> => != === 中文\r\n".as_bytes());
+
+    let metrics = metrics_for(40, 6);
+    let dark_frame = eng.frame();
+    let dark_scene = build_gpu_scene(&dark_frame, &metrics, &GpuOverlay::new(&dark_theme));
+    let dark_out = renderer
+        .render_to_rgba(&dark_scene, 2.0)
+        .expect("dark theme render succeeds");
+
+    // Switch runtime theme from TokyoNight -> GhosttyLight
+    eng.set_theme(light_theme.clone());
+    let light_frame = eng.frame();
+    assert_eq!(light_frame.bg, light_theme.background);
+    assert_eq!(light_frame.fg, light_theme.foreground);
+
+    let mut light_scene = build_gpu_scene(&light_frame, &metrics, &GpuOverlay::new(&light_theme));
+    // Even if a caller accidentally reuses the previous revision number, color_hash in
+    // UploadCacheKey must force a full GPU vertex upload so light theme never shows stale dark fg.
+    light_scene.revision = dark_scene.revision;
+
+    let light_out = renderer
+        .render_to_rgba(&light_scene, 2.0)
+        .expect("light theme render succeeds");
+    assert_ne!(dark_out.rgba, light_out.rgba);
+
+    let px_at = |buf: &nsh_ghostty::gpu::RenderedGpuFrame, x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * buf.width + x) * 4) as usize;
+        [
+            buf.rgba[idx],
+            buf.rgba[idx + 1],
+            buf.rgba[idx + 2],
+            buf.rgba[idx + 3],
+        ]
+    };
+
+    // Light background corner matches GhosttyLight (#f8f9fb)
+    let corner = px_at(&light_out, 2, 2);
+    assert!(
+        corner[0].abs_diff(light_theme.background.0) <= 2
+            && corner[1].abs_diff(light_theme.background.1) <= 2
+            && corner[2].abs_diff(light_theme.background.2) <= 2,
+        "light theme corner {corner:?} should match {:?}",
+        light_theme.background
+    );
+
+    // Dark-on-light text must have rich, crisp dark ink pixels (not linear-washed pale gray!)
+    let mut crisp_dark_ink = 0usize;
+    for y in 16..52 {
+        for x in 16..(16 + 24 * 16) {
+            let p = px_at(&light_out, x, y);
+            if p[0] < 90 && p[1] < 95 && p[2] < 105 {
+                crisp_dark_ink += 1;
+            }
+        }
+    }
+    assert!(
+        crisp_dark_ink > 180,
+        "expected crisp full-weight dark-on-light glyph pixels, got only {crisp_dark_ink}"
+    );
+
+    // Luminance-adaptive CRT shader on Light theme keeps bright background clean (no dark zebra stripes)
+    renderer
+        .set_post_process_wgsl(Some("crt"))
+        .expect("CRT shader compiles");
+    let light_crt = renderer
+        .render_to_rgba(&light_scene, 2.0)
+        .expect("light CRT render succeeds");
+    let crt_corner = px_at(&light_crt, 2, 2);
+    assert!(
+        crt_corner[0] > 215 && crt_corner[1] > 215 && crt_corner[2] > 215,
+        "light theme CRT corner should stay clean & bright (not muddy gray), got {crt_corner:?}"
+    );
+}

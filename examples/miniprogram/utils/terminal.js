@@ -662,14 +662,17 @@ function createMiniProgramRenderer(canvas, options = {}) {
   const createOffscreenCanvas =
     typeof options.createOffscreenCanvas === "function" ? options.createOffscreenCanvas : null;
 
-  const gl =
-    canvas && typeof canvas.getContext === "function"
-      ? canvas.getContext("webgl2", {
-          alpha: false,
-          antialias: false,
-          preserveDrawingBuffer: false,
-        })
-      : null;
+  let gl = null;
+  if (canvas && typeof canvas.getContext === "function") {
+    gl =
+      canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+      }) || canvas.getContext("webgl2");
+  }
 
   if (!gl) {
     throw new Error('WebGL 2 context is unavailable; <canvas type="webgl2"> is required');
@@ -714,6 +717,12 @@ function createMiniProgramRenderer(canvas, options = {}) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (
+      typeof gl.pixelStorei === "function" &&
+      gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL !== undefined
+    ) {
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    }
     if (source instanceof Uint8Array) {
       gl.texImage2D(
         gl.TEXTURE_2D,
@@ -807,7 +816,16 @@ function createMiniProgramRenderer(canvas, options = {}) {
 
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      if (typeof gl.blendFuncSeparate === "function") {
+        gl.blendFuncSeparate(
+          gl.SRC_ALPHA,
+          gl.ONE_MINUS_SRC_ALPHA,
+          gl.ONE,
+          gl.ONE_MINUS_SRC_ALPHA,
+        );
+      } else {
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
       gl.clearColor(
         scene.clearColor[0],
         scene.clearColor[1],

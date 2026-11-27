@@ -270,11 +270,13 @@ export function createMiniProgramTerminal(
 function requireWebGL2(canvas: MiniProgramCanvasLike): WebGL2ContextLike {
   let ctx: WebGL2ContextLike | null = null;
   try {
-    ctx = canvas.getContext("webgl2", {
+    ctx = (canvas.getContext("webgl2", {
       alpha: false,
       antialias: false,
+      depth: false,
+      stencil: false,
       preserveDrawingBuffer: false,
-    }) as WebGL2ContextLike | null;
+    }) || canvas.getContext("webgl2")) as WebGL2ContextLike | null;
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(

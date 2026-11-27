@@ -61,6 +61,9 @@ use nsh_core::prelude::{Registry, native_module};
 
 #[native_module("nsh-ghostty/native")]
 fn native(registry: &mut Registry) {
+    #[cfg(all(feature = "gpu", target_env = "ohos"))]
+    crate::gpu::ohos_host::register_harmonyos_gpu_surface();
+
     registry
         .register::<GhosttyProvider>()
         .register::<GhosttyTerminal>()

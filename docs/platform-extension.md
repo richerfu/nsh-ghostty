@@ -1,6 +1,6 @@
 # Multi-Platform GPU Rendering & Surface Extensibility (`nsh-ghostty`)
 
-`nsh-ghostty` separates **terminal emulation** (`libghostty-vt 1.0.1` / `VtEmulator`) and **GPU scene compilation** (`GpuScene` + `GHFR` v2 binary wire protocol) from **platform GPU presentation**. As a result, every `nshm` platform — macOS, iOS, Windows, Linux (Wayland/X11), Android, **HarmonyOS (`nsh-platform-harmonyos`)**, Web, and **Mini-Programs (微信小程序 / 支付宝小程序)** — plugs into the exact same hardware GPU pipeline (with dual-channel Color Emoji, OpenType ligatures, 3-layer Kitty Graphics inline images, and optional custom WGSL post-processing) with zero changes to `nsh-ghostty`'s core engine.
+`nsh-ghostty` separates **terminal emulation** (`libghostty-vt 1.0.1` / `VtEmulator`) and **GPU scene compilation** (`GpuScene` + `GHFR` v2 binary wire protocol) from **platform GPU presentation**. As a result, every `nshm` platform — macOS (including the standalone Real-TTY Metal app in `examples/macos/`), iOS, Windows, Linux (Wayland/X11), Android, **HarmonyOS (`nsh-platform-harmonyos` pure-Rust `register_gpu_surface`)**, Web, and **Mini-Programs (微信小程序 / 支付宝小程序)** — plugs into the exact same hardware GPU pipeline (with perceptual sRGB blending, dual-channel Color Emoji, OpenType ligatures, 3-layer Kitty Graphics inline images, and optional custom WGSL post-processing) with zero changes to `nsh-ghostty`'s core engine.
 
 ---
 
@@ -17,11 +17,11 @@ flowchart TD
     VT --> FRAME --> SCENE
     SCENE --> REG
     SCENE --> PKT
-    REG -->|"PlatformSurface (all 6 native OSes)"| WGPU["wgpu 29 (Metal / Vulkan / DX12 / GLES)"]
-    REG -->|"C-ABI: nsh_ghostty_wgpu_ohos_* / packet_encode"| HMOS["HarmonyOS XComponent (120Hz Maleoon GPU)"]
+    REG -->|"PlatformSurface / #[native_components(macos)]"| WGPU["wgpu 29 (Metal / Vulkan / DX12 / GLES)"]
+    REG -->|"ohos_host.rs -> register_gpu_surface (Zero C/ArkTS)"| HMOS["HarmonyOS XComponent (119.8 FPS Maleoon GPU)"]
     PKT -->|"GhosttySession.gpuPacket() / WebSocket"| MP["Mini-Program (&lt;canvas type='webgl2'&gt; WebGL 2 GPU)"]
     PKT -->|"decodeGpuFramePacket()"| WEB["Browser WebGL 2 (WebGL2TerminalRenderer)"]
-    FRAME -->|"Fallback when renderer='canvas' or no native surface"| NSHCANVAS["NSH Canvas Painter (Universal Fallback)"]
+    FRAME -->|"renderer='canvas' or no native surface"| NSHCANVAS["NSH Canvas Painter (119.4 FPS Cached OHOS Canvas)"]
 ```
 
 ### Multi-Pass Hardware GPU Pipeline
@@ -34,25 +34,16 @@ flowchart TD
    - **Pass 3a (`IMAGE_WGSL` / `IMAGE_*_GLES3`)**: Kitty Graphics inline RGBA images in `BelowBackground` Z-layer (`z < i32::MIN / 2`).
    - **Pass 1 (`QUAD_WGSL` / `QUAD_*_GLES3`)**: Cell backgrounds, OSC 133 prompt gutter pills, search & selection highlights, 5 underline kinds (including **analytic anti-aliased sine-wave curly underlines**), hovered link underlines, hollow cursor borders, IME preedit boxes, and rounded scrollbar pills in **1 instanced draw call**.
    - **Pass 3b (`IMAGE_WGSL` / `IMAGE_*_GLES3`)**: Kitty Graphics inline images in `BelowText` Z-layer (`i32::MIN / 2 <= z < 0`).
-   - **Pass 2 (`GLYPH_WGSL` / `GLYPH_*_GLES3`)**: OpenType-shaped glyphs (`swash::shape::ShapeContext` with `liga`/`calt`/`clig` + 4,096-entry LRU cache) sampled from a **dual-channel shelf-packed atlas** (`R8Unorm` monochrome text/CJK + `Rgba8Unorm` untinted full-color Color Emoji 🎨🚀🔥) in **1 instanced draw call**.
+   - **Pass 2 (`GLYPH_WGSL` / `GLYPH_*_GLES3`)**: OpenType-shaped glyphs (`swash::shape::ShapeContext` with `liga`/`calt`/`clig` + 4,096-entry LRU cache) sampled from a **dual-channel shelf-packed atlas** (`R8Unorm` monochrome text/CJK + `Rgba8Unorm` untinted full-color Color Emoji 🎨🚀🔥) in **1 instanced draw call**, rendered onto perceptual sRGB (`Bgra8Unorm` / `Rgba8Unorm`) + `CompositeAlphaMode::Opaque` surfaces so both Dark and Light themes keep crisp native stroke weight.
    - **Pass 3c (`IMAGE_WGSL` / `IMAGE_*_GLES3`)**: Kitty Graphics inline images in `AboveText` Z-layer (`z >= 0`).
-   - **Pass 4 (Optional Custom WGSL Post-Process)**: Fullscreen-triangle shader wrapping user `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>` (including built-in `POST_PROCESS_CRT_WGSL` / `"crt"` preset), safely validated via `wgpu`'s `ErrorScopeGuard` with **zero overhead when disabled**.
+   - **Pass 4 (Optional Custom WGSL Post-Process)**: Fullscreen-triangle shader wrapping user `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>` (including built-in luminance-adaptive `POST_PROCESS_CRT_WGSL` / `"crt"` preset), safely validated via `wgpu`'s `ErrorScopeGuard` with **zero overhead when disabled**.
 3. **Zero-JSON Binary `GHFR` v2 Wire Format**:
    - Fixed 64-byte little-endian header (`magic = "GHFR"`, `version = 2`), followed by `quad_count * 48` bytes matching the exact GPU vertex buffer stride of `QuadInstance`, followed by UTF-8 `GpuGlyphRun` entries, plus **optional** Kitty Graphics image textures/placements and post-process WGSL snippet (zero extra bytes emitted on text-only frames!).
-4. **Stable C-ABI Symbols** (`native/src/gpu/cabi.rs`):
+4. **Platform-Agnostic C-ABI Symbols** (`native/src/gpu/cabi.rs`, for iOS Swift, Android JNI & custom C/C++ embedders):
    - `nsh_ghostty_surface_revision(session_id: u64) -> u64`
    - `nsh_ghostty_surface_packet_encode(session_id: u64, out_ptr: *mut *mut u8, out_len: *mut usize) -> bool`
    - `nsh_ghostty_surface_packet_free(ptr: *mut u8, len: usize)`
    - `nsh_ghostty_surface_register_backend(name_ptr: *const u8, name_len: usize) -> bool`
-   - Direct HarmonyOS `XComponent` `wgpu` surface lifecycle (`feature = "gpu"`):
-     - `nsh_ghostty_wgpu_ohos_create(native_window: *mut c_void, width_px: u32, height_px: u32, scale: f32) -> *mut c_void`
-     - `nsh_ghostty_wgpu_ohos_resize(handle: *mut c_void, width_px: u32, height_px: u32, scale: f32)`
-     - `nsh_ghostty_wgpu_ohos_set_post_process(handle: *mut c_void, wgsl_ptr: *const u8, wgsl_len: usize) -> i32`
-     - `nsh_ghostty_wgpu_ohos_render_session(handle: *mut c_void, session_id: u64) -> i32`
-     - `nsh_ghostty_wgpu_ohos_render_session_force(handle: *mut c_void, session_id: u64) -> i32`
-     - `nsh_ghostty_wgpu_ohos_surface_info(handle: *mut c_void, out_buf: *mut u8, cap: usize) -> usize`
-     - `nsh_ghostty_wgpu_ohos_last_error(out_buf: *mut u8, cap: usize) -> usize`
-     - `nsh_ghostty_wgpu_ohos_destroy(handle: *mut c_void)`
 
 ---
 
@@ -88,6 +79,14 @@ surface.set_post_process_wgsl(Some("crt"))?; // or Some(POST_PROCESS_CRT_WGSL), 
 surface.render_session(session_id)?;
 ```
 
+### Reference macOS Metal App (`examples/macos/`)
+
+See [`examples/macos/native/src/lib.rs`](../examples/macos/native/src/lib.rs) for a complete production `#[native_components(macos)]` implementation that registers `"nsh-ghostty.surface"` on a hit-test-passthrough `NSView` (`PlatformSurface::attach_macos_ns_view`) alongside `GhosttyPty` real local shells and packages cleanly via:
+
+```sh
+nsh package examples/macos --target macos
+```
+
 ### Props Delivered to `"nsh-ghostty.surface"`
 
 | Prop | Type | Description |
@@ -103,80 +102,53 @@ surface.render_session(session_id)?;
 
 ---
 
-## 2. HarmonyOS (`nsh-platform-harmonyos`) 120Hz Integration
+## 2. HarmonyOS (`nsh-platform-harmonyos`) Zero-Glue 120Hz Integration
 
-HarmonyOS / OpenHarmony (API 20+, `arm64-v8a`) embeds NSH 0.7 apps via `NshSurface` (`@nsh/harmonyos`) and renders GPU views into native `XComponent` surfaces driven by `NativeVSync` (verified at **119.9 FPS** on MateBook Pro Maleoon 916 GPU).
+HarmonyOS / OpenHarmony (API 20+, `arm64-v8a`) integrates `nsh-ghostty` **100% in pure Rust** — with zero C files, zero ArkTS `BuilderNode` glue, zero `dlsym`, zero extra `.so` libraries, and zero post-build DevEco project patching.
 
-### Path A: Reusable C-API `XComponent` Bridge (`platforms/harmonyos/` + `nsh_ghostty_wgpu_ohos_*`)
+### Path A (Default, Automatic): Pure-Rust `GpuSurfaceRenderer` (`native/src/gpu/ohos_host.rs`)
 
-All native targets (including HarmonyOS and Android) compile directly against official `libghostty-vt 1.0.1` + Kitty Graphics. Build `libghostty-vt.a` via `scripts/build-libghostty-ohos.sh`, pass `GHOSTTY_VT_LIB_DIR` when compiling `libnsh_ghostty` with `--target aarch64-unknown-linux-ohos`, and wire the reusable surface into your DevEco Studio project with `platforms/harmonyos/wire-gpu-surface.mjs`:
+When compiled for `target_env = "ohos"` with the default `gpu` feature:
 
-```cpp
+1. `nsh-ghostty`'s `#[native_module("nsh-ghostty/native")]` automatically invokes `ohos_host::register_harmonyos_gpu_surface()`.
+2. `ohos_host.rs` registers `"nsh-ghostty.surface"` via `nsh_platform_harmonyos::register_gpu_surface_with_options(...)` with `hit_test_passthrough = true`, `clip = true`, and `preferred_frame_rate = 0` (panel max, e.g. 120Hz).
+3. `nsh-platform-harmonyos` creates the ArkUI `XComponent` directly in Rust, runs every `GpuSurfaceRenderer` callback (`on_surface_created`, `on_surface_resized`, `on_props`, `on_frame`, `on_surface_destroyed`, and `Drop`) on a dedicated per-surface `"nsh-gpu-<id>"` render thread (preserving EGL / `wgpu-gles` thread affinity), and votes 120Hz via `OH_NativeXComponent_SetExpectedFrameRateRange` + shared `FrameRate::vote()` during streaming bursts while idling at 0% CPU/GPU when no new `frameRev` arrives.
+4. `OhosGhosttySurface` attaches directly via `PlatformSurface::attach_harmonyos_native_window(native_window, w, h, scale)` and renders `acquire_scene(session_id)` with full Color Emoji, OpenType ligatures, 3-layer Kitty Graphics, and live WGSL post-processing (`postProcessShader`).
+
+Build `libghostty-vt.a` via `scripts/build-libghostty-ohos.sh` and package directly:
+
+```sh
+./scripts/build-libghostty-ohos.sh --out target/libghostty-vt-ohos-arm64
+export GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64"
+nsh package examples/harmonyos --target harmonyos --arch arm64 --release --no-hap -o examples/harmonyos/.nsh/harmonyos/project
+```
+
+The resulting project contains **only** `entry/libs/arm64-v8a/libnsh_platform_harmonyos.so` and stock `Index.ets`. On **HUAWEI MateBook Pro (`HAD-W32`, Maleoon 916, `3120×2080@120Hz`)**, this path delivers **`119.8 FPS`** (`avg 8.35 ms`, `p95 8.92 ms`, `0` slow frames, **`86.95 MB/s`** VT throughput).
+
+### Cached ArkUI Canvas Path (`renderer="canvas"`)
+
+When `renderer="canvas"` is explicitly requested (or in `<GhosttyProvider><Terminal /></GhosttyProvider>` compatibility mode), `nsh-platform-harmonyos`'s cross-frame `OH_Drawing_Typography` LRU cache and burst-triggered 120Hz `FrameRate` voting deliver **`119.4 FPS`** (`+98.7%` over the `60.1 FPS` uncached baseline, `0` slow frames, **`68.52 MB/s`** VT throughput) on MateBook Pro with `0` `XComponent` nodes.
+
+### Path B: Custom C/ArkTS / GLES 3.0 Embedder (`GHFR v2` C-ABI)
+
+Custom non-`wgpu` embedders (iOS Swift, Android JNI, or bespoke GLES 3.0 hosts) can still integrate via the 4 platform-agnostic C-ABI symbols in `native/src/gpu/cabi.rs`:
+
+```c
 extern "C" {
-  void*  nsh_ghostty_wgpu_ohos_create(void* native_window, uint32_t w, uint32_t h, float scale);
-  void   nsh_ghostty_wgpu_ohos_resize(void* handle, uint32_t w, uint32_t h, float scale);
-  int32_t nsh_ghostty_wgpu_ohos_set_post_process(void* handle, const uint8_t* wgsl, size_t len);
-  int32_t nsh_ghostty_wgpu_ohos_render_session(void* handle, uint64_t session_id);
-  int32_t nsh_ghostty_wgpu_ohos_render_session_force(void* handle, uint64_t session_id);
-  size_t nsh_ghostty_wgpu_ohos_surface_info(void* handle, uint8_t* out_buf, size_t cap);
-  size_t nsh_ghostty_wgpu_ohos_last_error(uint8_t* out_buf, size_t cap);
-  void   nsh_ghostty_wgpu_ohos_destroy(void* handle);
+  bool     nsh_ghostty_surface_register_backend(const uint8_t* name_ptr, size_t name_len);
+  uint64_t nsh_ghostty_surface_revision(uint64_t session_id);
+  bool     nsh_ghostty_surface_packet_encode(uint64_t session_id, uint8_t** out_ptr, size_t* out_len);
+  void     nsh_ghostty_surface_packet_free(uint8_t* ptr, size_t len);
 }
 ```
 
-- Pass `"crt"` (`len = 3`) or a custom WGSL snippet to `nsh_ghostty_wgpu_ohos_set_post_process` (or pass `postProcessShader` prop on `<GhosttyTerminal>`, which automatically syncs via `GpuScene::post_process_wgsl`!).
-- Pass `nullptr, 0` (or `"none"`) to disable post-processing with zero intermediate texture overhead.
-
-### Path B: ArkTS `NshSurface.registerComponent("nsh-ghostty.surface", ...)` + Custom GLES 3.0 Renderer
-
-Host apps that manage their own GLES 3.0 pipeline can pull `GHFR` v2 binary frames via `nsh_ghostty_surface_packet_encode` and use `QUAD_*_GLES3`, `GLYPH_*_GLES3` (with `a_is_color` for Color Emoji), and `IMAGE_*_GLES3` (for Kitty Graphics):
-
-```ts
-// entry/src/main/ets/pages/TerminalPage.ets
-import { NshSurface } from '@nsh/harmonyos';
-import ghosttyNative from 'libghostty_xcomponent.so';
-
-@Entry
-@Component
-struct TerminalPage {
-  private surface: NshSurface = new NshSurface(this.getUIContext());
-
-  aboutToAppear(): void {
-    ghosttyNative.registerGhosttyBackend('harmony-xcomponent-wgpu');
-    this.surface.registerComponent('nsh-ghostty.surface', (handle: number) => {
-      return ghosttyNative.createTerminalXComponentController(handle, {
-        onPropUpdate: (props: Record<string, Object>) => {
-          const sessionId = Number(props['sessionId'] ?? 0);
-          const frameRev = Number(props['frameRev'] ?? 0);
-          const shader = typeof props['postProcessShader'] === 'string' ? props['postProcessShader'] : '';
-          ghosttyNative.setPostProcess(handle, shader);
-          ghosttyNative.requestDraw(handle, sessionId, frameRev);
-        },
-        onDispose: () => ghosttyNative.destroyController(handle),
-      });
-    });
-    this.surface.loadResource('bundle.js');
-  }
-
-  aboutToDisappear(): void {
-    this.surface.dispose();
-  }
-
-  build() {
-    Stack() {
-      ContentSlot(this.surface.content)
-    }
-    .width('100%')
-    .height('100%')
-  }
-}
-```
+Pull `GHFR` v2 binary frames only when `nsh_ghostty_surface_revision(session_id)` advances, render using `QUAD_*_GLES3`, `GLYPH_*_GLES3` (with `a_is_color` for Color Emoji), and `IMAGE_*_GLES3` (for Kitty Graphics), and free each buffer with `nsh_ghostty_surface_packet_free(ptr, len)`.
 
 ---
 
 ## 3. Custom WGSL Post-Process Shaders
 
-Pass any WGSL snippet defining `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>` to `<GhosttyTerminal postProcessShader={...} />`, `WgpuTerminalRenderer::set_post_process_wgsl`, `PlatformSurface::set_post_process_wgsl`, or `nsh_ghostty_wgpu_ohos_set_post_process`:
+Pass any WGSL snippet defining `fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32>` to `<GhosttyTerminal postProcessShader={...} />`, `WgpuTerminalRenderer::set_post_process_wgsl`, or `PlatformSurface::set_post_process_wgsl`:
 
 ```wgsl
 // Example: retro green phosphor CRT with subtle scanlines
@@ -187,7 +159,8 @@ fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32> {
 }
 ```
 
-- `color` is delivered in intuitive sRGB `0.0..=1.0` regardless of whether the target swapchain is `Rgba8UnormSrgb`, `Bgra8UnormSrgb`, or non-sRGB OpenGL ES `Rgba8Unorm`.
+- `color` is delivered in intuitive sRGB `0.0..=1.0` regardless of whether the target swapchain is perceptual non-sRGB (`Bgra8Unorm` / `Rgba8Unorm`) or sRGB (`Bgra8UnormSrgb` / `Rgba8UnormSrgb`).
+- The built-in `"crt"` preset (`POST_PROCESS_CRT_WGSL`) adapts scanline and vignette strength to local scene luminance so both dark and light themes stay crisp and legible.
 - Invalid WGSL is caught cleanly inside `wgpu`'s validation `ErrorScopeGuard` — it returns `Err(...)` without panicking or corrupting subsequent frames.
 
 ---

@@ -928,6 +928,7 @@ fn from_vt_image_layer(layer: ImageLayer) -> ImageLayerKind {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::missing_const_for_thread_local)]
 fn ensure_kitty_png_decoder() {
     thread_local! {
         static INSTALLED: StdCell<bool> = const { StdCell::new(false) };

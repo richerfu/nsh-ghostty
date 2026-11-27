@@ -6,7 +6,8 @@
 //!     [`GpuImageTexture`], [`GpuImagePlacement`], [`GpuScene`], [`build_gpu_scene`]
 //!   - [`packet`]: compact zero-JSON `GHFR` v2 binary encoder & bounds-checked decoder
 //!   - [`registry`]: global [`SurfaceRegistry`] (`"nsh-ghostty.surface"`) for platform hosts
-//!   - [`cabi`]: stable `extern "C"` symbols for HarmonyOS C-API/ArkTS, iOS Swift, Android JNI
+//!   - [`cabi`]: stable `extern "C"` `GHFR` v2 packet & backend registration symbols for iOS
+//!     Swift, Android JNI, and custom C/C++ embedders
 //!   - [`shaders`]: WGSL + GLSL ES 3.00 shaders for Quads, Dual-Channel Color Emoji Glyphs,
 //!     Kitty Graphics Images, and Custom WGSL Post-Processing
 //! - **Hardware GPU backend (`#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]`)**:
@@ -15,6 +16,9 @@
 //!   - [`wgpu_renderer`]: real `wgpu 29` Metal / Vulkan / DX12 / GLES 4-pass renderer
 //!   - [`surfaces`]: unified [`PlatformSurface`] adapters for all 6 native platforms (macOS, iOS,
 //!     Windows, Linux Wayland/X11, Android, HarmonyOS)
+//! - **Pure-Rust HarmonyOS GPU surface host (`#[cfg(all(feature = "gpu", target_env = "ohos"))]`)**:
+//!   - [`ohos_host`]: registers `"nsh-ghostty.surface"` directly via `nsh-platform-harmonyos`'s
+//!     `register_gpu_surface_with_options` with zero C/ArkTS glue
 
 pub mod cabi;
 pub mod packet;
@@ -24,6 +28,8 @@ pub mod shaders;
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub mod atlas;
+#[cfg(all(feature = "gpu", target_env = "ohos"))]
+pub mod ohos_host;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub mod shaper;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
@@ -54,6 +60,8 @@ pub use shaders::{POST_PROCESS_CRT_WGSL, build_post_process_wgsl};
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub use atlas::{DirtyRegion, FontId, GlyphAtlas, GlyphEntry, GlyphKey, is_emoji_scalar};
+#[cfg(all(feature = "gpu", target_env = "ohos"))]
+pub use ohos_host::register_harmonyos_gpu_surface;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub use shaper::{ShapedGlyph, ShapedRun, TextShaper};
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]

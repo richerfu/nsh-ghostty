@@ -8,7 +8,11 @@ example/.nsh/
 example/dist/
 example/target/
 examples/harmonyos/.nsh/
+examples/macos/.nsh/
+*.app/
 *.hap
+*.so
+*.a
 *.p12
 *.p7b
 *.cer

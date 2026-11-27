@@ -36,6 +36,8 @@ gpu = [
     "dep:swash",
     "dep:fontdb",
     "dep:raw-window-handle",
+    "dep:nsh-platform-harmonyos",
+    "dep:log",
 ]
 pty = ["dep:portable-pty"]
 
@@ -54,6 +56,11 @@ bytemuck = { version = "1", features = ["derive"], optional = true }
 swash = { version = "0.2", optional = true }
 fontdb = { version = "0.24", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+# Temporarily tracks the upstream PR branch until merged into huacnlee/nsh-platform-harmonyos: https://github.com/huacnlee/nsh-platform-harmonyos/pull/48
+nsh-platform-harmonyos = { git = "https://github.com/richerfu/nsh-platform-harmonyos", branch = "feat/native-gpu-surface-and-canvas-120hz", default-features = false, optional = true }
+log = { version = "0.4", optional = true }
 
 [dev-dependencies]
 nsh-core = { version = "0.7", features = ["declarations"] }

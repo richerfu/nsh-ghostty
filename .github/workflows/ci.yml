@@ -31,7 +31,9 @@ jobs:
 
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path examples/macos/native/Cargo.toml --all -- --check
 
       - name: Clippy (default gpu)
         run: cargo clippy --all-targets -- -D warnings
@@ -41,6 +43,10 @@ jobs:
 
       - name: Clippy (--features pty)
         run: cargo clippy --all-targets --features pty -- -D warnings
+
+      - name: Clippy (macOS Real-TTY Metal example)
+        if: matrix.os == 'macos-latest'
+        run: cargo clippy --manifest-path examples/macos/native/Cargo.toml --all-targets -- -D warnings
 
       - name: Test (default gpu)
         run: cargo test
@@ -63,12 +69,15 @@ jobs:
   cross-targets:
     name: Cross-Targets (wasm32 + HarmonyOS OHOS)
     runs-on: ubuntu-latest
+    env:
+      OHOS_SDK_URL: https://repo.huaweicloud.com/openharmony/os/6.0-Release/ohos-sdk-windows_linux-public.tar.gz
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust + cross targets
         uses: dtolnay/rust-toolchain@stable
         with:
+          components: clippy
           targets: wasm32-unknown-unknown, aarch64-unknown-linux-ohos
 
       - name: Cache Cargo registry & target
@@ -96,10 +105,36 @@ jobs:
         if: steps.cache-libghostty-ohos.outputs.cache-hit != 'true'
         run: ./scripts/build-libghostty-ohos.sh --out target/libghostty-vt-ohos-arm64
 
-      - name: Check aarch64-unknown-linux-ohos (wgpu + libghostty-vt 1.0.1)
+      - name: Cache OpenHarmony NDK (API 20)
+        id: cache-ohos-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/ohos-sdk
+          key: ohos-ndk-6.0-release
+
+      - name: Download OpenHarmony NDK
+        if: steps.cache-ohos-ndk.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/ohos-sdk/openharmony
+          curl -fsSL "$OHOS_SDK_URL" | tar -xz -C ~/ohos-sdk --wildcards '*linux/native-linux-*.zip'
+          zip=$(find ~/ohos-sdk -name 'native-linux-*.zip' | head -1)
+          unzip -q "$zip" -d ~/ohos-sdk/openharmony
+          rm -f "$zip"
+
+      - name: Check & clippy aarch64-unknown-linux-ohos (wgpu + ohos_host + libghostty-vt 1.0.1)
         env:
           GHOSTTY_VT_LIB_DIR: ${{ github.workspace }}/target/libghostty-vt-ohos-arm64
-        run: cargo check --lib --target aarch64-unknown-linux-ohos
+        run: |
+          export OHOS_NDK_HOME=~/ohos-sdk/openharmony
+          N=$OHOS_NDK_HOME/native
+          export CC_aarch64_unknown_linux_ohos=$N/llvm/bin/aarch64-unknown-linux-ohos-clang
+          export CXX_aarch64_unknown_linux_ohos=$N/llvm/bin/aarch64-unknown-linux-ohos-clang++
+          export AR_aarch64_unknown_linux_ohos=$N/llvm/bin/llvm-ar
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=$CC_aarch64_unknown_linux_ohos
+          export LIBCLANG_PATH=$N/llvm/lib
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos="--target=aarch64-linux-ohos --sysroot=$N/sysroot -D__MUSL__"
+          cargo check --lib --target aarch64-unknown-linux-ohos
+          cargo clippy --lib --target aarch64-unknown-linux-ohos -- -D warnings
 
   nsh-tsx-and-web:
     name: NSH TSX, WASM & Mini-Program (macOS)
@@ -132,6 +167,11 @@ jobs:
         run: |
           nsh check examples/harmonyos
           nsh test examples/harmonyos/App.test.tsx
+
+      - name: Type-check & E2E test macOS Real-TTY example
+        run: |
+          nsh check examples/macos
+          nsh test examples/macos/App.test.tsx
 
       - name: Validate ghostty-vt.wasm ABI, GHFR v2 & Mini-Program WebGL 2 renderer
         run: |

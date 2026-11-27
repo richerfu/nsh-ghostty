@@ -42,8 +42,8 @@ gpu = [
 pty = ["dep:portable-pty"]
 
 [dependencies]
-nsh-core = "0.7"
-nsh-base = { version = "0.7", default-features = false, features = ["term"] }
+nsh-core = "0.7.0"
+nsh-base = { version = "0.7.0", default-features = false, features = ["term"] }
 serde_json = "1"
 unicode-width = "0.2"
 
@@ -58,14 +58,13 @@ fontdb = { version = "0.24", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-# Temporarily tracks the upstream PR branch until merged into huacnlee/nsh-platform-harmonyos: https://github.com/huacnlee/nsh-platform-harmonyos/pull/48
-nsh-platform-harmonyos = { git = "https://github.com/richerfu/nsh-platform-harmonyos", branch = "feat/native-gpu-surface-and-canvas-120hz", default-features = false, optional = true }
+nsh-platform-harmonyos = { version = "0.7.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
 
 [dev-dependencies]
-nsh-core = { version = "0.7", features = ["declarations"] }
-nsh-engine = { version = "0.7", default-features = false }
-nsh-testing = { version = "0.7", default-features = false }
+nsh-core = { version = "0.7.0", features = ["declarations"] }
+nsh-engine = { version = "0.7.0", default-features = false }
+nsh-testing = { version = "0.7.0", default-features = false }
 
 [profile.dev]
 opt-level = 2

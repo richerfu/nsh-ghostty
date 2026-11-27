@@ -33,8 +33,8 @@ No C wrapper files, no ArkTS `BuilderNode` boilerplate, no `dlsym` shims, no sec
    ```
 2. **Zig `0.17.x`** (to cross-compile official `libghostty-vt 1.0.1` into `libghostty-vt.a` via `scripts/build-libghostty-ohos.sh`).
 3. **DevEco Studio** (or OpenHarmony NDK API 20+ with `OHOS_NDK_HOME` and `hdc` / `hvigorw` / `ohpm`).
-4. **`nsh-platform-harmonyos`** (with `register_gpu_surface` + cached 120Hz `CanvasView` support):
-   - Via NSH: `nsh add github:huacnlee/nsh-platform-harmonyos`
+4. **`nsh-platform-harmonyos` `0.7.0+`** from crates.io (with `register_gpu_surface` + cached 120Hz `CanvasView` support; declared in `examples/harmonyos/nsh.json`):
+   - Via NSH: `nsh add nsh-platform-harmonyos` (or `nsh add nsh-platform-harmonyos@0.7.0`)
    - Or put a locally built `nsh-platform-harmonyos` binary on `PATH` (and optionally set `NSH_HARMONYOS_SOURCE=/path/to/nsh-platform-harmonyos`).
 
 ---

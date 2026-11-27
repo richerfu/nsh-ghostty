@@ -247,4 +247,4 @@ nsh package examples/macos --target macos          # 打包原生 macOS Metal �
 ## 开源许可与第三方致谢
 
 - 本项目采用 **[Apache License 2.0](LICENSE)** 协议开源，详见 **[NOTICE](NOTICE)**。
-- 所有上游开源组件与许可证归属（Ghostty / `libghostty-vt 1.0.1` MIT、`ghostty-vt` Apache-2.0/MIT、Native Shell `nsh 0.7.0` 与 `nsh-platform-harmonyos` Apache-2.0、`wgpu`、`swash`、`portable-pty` 等）均已完整列于 **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**。
+- 所有上游开源组件与许可证归属（Ghostty / `libghostty-vt 1.0.1` MIT、`ghostty-vt` Apache-2.0/MIT、Native Shell `nsh 0.7.0` 与 `nsh-platform-harmonyos 0.7.0` Apache-2.0、`wgpu`、`swash`、`portable-pty` 等）均已完整列于 **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**。

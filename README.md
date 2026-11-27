@@ -39,7 +39,7 @@ flowchart LR
 ### Repository Layout
 
 ```text
-nsh.json                        nshm manifest ("nsh-ghostty" -> src/index.ts, nsh >=0.7)
+nsh.json                        nshm manifest ("nsh-ghostty" -> src/index.ts, nsh >=0.7.0)
 Cargo.toml                      Rust crate registering #[native_module("nsh-ghostty/native")]
 LICENSE / NOTICE / THIRD_PARTY_LICENSES.md
 native/src/
@@ -405,4 +405,4 @@ nsh run example
 ## License & Third-Party Attributions
 
 - Licensed under the **[Apache License, Version 2.0](LICENSE)** — see **[NOTICE](NOTICE)**.
-- Complete upstream license attributions (Ghostty / `libghostty-vt 1.0.1` MIT, `ghostty-vt` Apache-2.0/MIT, Native Shell `nsh 0.7.0` & `nsh-platform-harmonyos` Apache-2.0, `wgpu`, `swash`, `portable-pty`, etc.) are documented in **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.
+- Complete upstream license attributions (Ghostty / `libghostty-vt 1.0.1` MIT, `ghostty-vt` Apache-2.0/MIT, Native Shell `nsh 0.7.0` & `nsh-platform-harmonyos 0.7.0` Apache-2.0, `wgpu`, `swash`, `portable-pty`, etc.) are documented in **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.

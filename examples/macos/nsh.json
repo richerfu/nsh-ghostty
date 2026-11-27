@@ -3,7 +3,7 @@
   "id": "dev.nshghostty.macos",
   "version": "0.1.0",
   "build": 1,
-  "nsh": ">=0.7",
+  "nsh": ">=0.7.0",
   "appearance": "dark",
   "capabilities": {
     "application": true,

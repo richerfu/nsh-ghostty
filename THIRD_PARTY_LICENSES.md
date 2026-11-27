@@ -9,7 +9,7 @@
 | **Ghostty / `libghostty-vt`** | `1.0.1` (core VT engine & C/WASM ABI) | MIT | https://github.com/ghostty-org/ghostty |
 | **`ghostty-vt` / `ghostty-vt-sys`** | `0.9.0+ghostty-vt.1.0.1` (Rust FFI & prebuilt XCFramework/archive bindings) | Apache-2.0 OR MIT | https://crates.io/crates/ghostty-vt |
 | **Native Shell (`nsh`, `nsh-core`, `nsh-base`, `nsh-engine`, `nsh-testing`)** | `0.7.0` (UI runtime, reactive component/nshm toolchain) | Apache-2.0 | https://github.com/longbridge/nsh |
-| **`nsh-platform-harmonyos`** | Pure-Rust HarmonyOS `XComponent` GPU surface & ArkUI host (`target_env = "ohos"`) | Apache-2.0 | https://github.com/huacnlee/nsh-platform-harmonyos |
+| **`nsh-platform-harmonyos`** | `0.7.0` (Pure-Rust HarmonyOS `XComponent` GPU surface & ArkUI host, `target_env = "ohos"`) | Apache-2.0 | https://github.com/huacnlee/nsh-platform-harmonyos |
 | **`nsh-graph`** | Reference hybrid Rust + TSX `nshm` architecture & controller pattern | Apache-2.0 | https://github.com/JetSquirrel/nsh-graph |
 | **`wgpu`** | `29.x` (cross-platform Metal / Vulkan / DX12 / GLES GPU backend) | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
 | **`swash`** | `0.2.x` (OpenType shaping, ligatures, monochrome & color emoji glyph rasterization) | MIT OR Apache-2.0 | https://github.com/dfrg/swash |

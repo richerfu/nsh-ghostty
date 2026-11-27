@@ -9,6 +9,14 @@
       "exports": {
         "nsh-ghostty": "src/index.ts"
       }
+    },
+    {
+      "name": "nsh-platform-harmonyos",
+      "version": "0.7.0",
+      "source": "crates.io",
+      "checksum": "sha256-0547870d7ba0d546f88ab9e6f7337714f499cc90655f1239326c6cb6522a3f53",
+      "dir": "nsh-platform-harmonyos/0.7.0",
+      "platform": "harmonyos"
     }
   ]
 }

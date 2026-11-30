@@ -51,15 +51,15 @@ flowchart TD
 
 `nsh_ghostty::gpu::surfaces::PlatformSurface` provides one consistent zero-SDK Rust wrapper over `raw-window-handle 0.6` and `WgpuTerminalRenderer` for **all 6 native operating systems**:
 
-| Platform | Window Handle | Constructor | Default Backend Name |
-|---|---|---|---|
-| **macOS** | `AppKit` `NSView*` | `PlatformSurface::attach_macos_ns_view(ns_view, w, h, scale)` | `"wgpu-metal-nsview"` |
-| **iOS** | `UIKit` `UIView*` (`CAMetalLayer`) | `PlatformSurface::attach_ios_ui_view(ui_view, w, h, scale)` | `"wgpu-metal-uiview"` |
-| **Windows** | `Win32` `HWND` (+ optional `HINSTANCE`) | `PlatformSurface::attach_windows_hwnd(hwnd, hinst, w, h, scale)` | `"wgpu-dx12-hwnd"` |
-| **Linux (Wayland)** | `wl_surface*` + `wl_display*` | `PlatformSurface::attach_linux_wayland(surf, disp, w, h, scale)` | `"wgpu-vulkan-wayland"` |
-| **Linux (X11)** | `Xlib` `Window` + `Display*` | `PlatformSurface::attach_linux_xlib(win, disp, screen, w, h, scale)` | `"wgpu-vulkan-xlib"` |
-| **Android** | `ANativeWindow*` | `PlatformSurface::attach_android_native_window(win, w, h, scale)` | `"wgpu-android-native-window"` |
-| **HarmonyOS** | `XComponent` `OHNativeWindow*` | `PlatformSurface::attach_harmonyos_native_window(win, w, h, scale)` | `"harmony-xcomponent-wgpu"` |
+| Platform            | Window Handle                           | Constructor                                                          | Default Backend Name           |
+| ------------------- | --------------------------------------- | -------------------------------------------------------------------- | ------------------------------ |
+| **macOS**           | `AppKit` `NSView*`                      | `PlatformSurface::attach_macos_ns_view(ns_view, w, h, scale)`        | `"wgpu-metal-nsview"`          |
+| **iOS**             | `UIKit` `UIView*` (`CAMetalLayer`)      | `PlatformSurface::attach_ios_ui_view(ui_view, w, h, scale)`          | `"wgpu-metal-uiview"`          |
+| **Windows**         | `Win32` `HWND` (+ optional `HINSTANCE`) | `PlatformSurface::attach_windows_hwnd(hwnd, hinst, w, h, scale)`     | `"wgpu-dx12-hwnd"`             |
+| **Linux (Wayland)** | `wl_surface*` + `wl_display*`           | `PlatformSurface::attach_linux_wayland(surf, disp, w, h, scale)`     | `"wgpu-vulkan-wayland"`        |
+| **Linux (X11)**     | `Xlib` `Window` + `Display*`            | `PlatformSurface::attach_linux_xlib(win, disp, screen, w, h, scale)` | `"wgpu-vulkan-xlib"`           |
+| **Android**         | `ANativeWindow*`                        | `PlatformSurface::attach_android_native_window(win, w, h, scale)`    | `"wgpu-android-native-window"` |
+| **HarmonyOS**       | `XComponent` `OHNativeWindow*`          | `PlatformSurface::attach_harmonyos_native_window(win, w, h, scale)`  | `"harmony-xcomponent-wgpu"`    |
 
 ```rust
 use nsh_ghostty::gpu::{PlatformSurface, PlatformSurfaceKind, POST_PROCESS_CRT_WGSL};
@@ -89,16 +89,16 @@ nsh package examples/macos --target macos
 
 ### Props Delivered to `"nsh-ghostty.surface"`
 
-| Prop | Type | Description |
-|---|---|---|
-| `sessionId` | `number` (`u64`) | Registry session ID for `acquire_scene(id)` / `nsh_ghostty_surface_packet_encode(id, ...)` |
-| `frameRev` | `number` (`u64`) | Monotonic frame counter bumped every time a new `GpuScene` is published |
-| `width`, `height` | `number` | Logical surface size in points |
-| `fontFamily`, `fontSize`, `lineHeight`, `padding` | `string` / `number` | Typography and cell layout metrics |
-| `theme` | `string` | Active terminal theme preset name |
-| `focused` | `boolean` | Focus state for cursor style & keyboard capture |
-| `ligatures` | `boolean` | Enable/disable OpenType ligatures (`liga`/`calt`/`clig`) |
-| `postProcessShader` | `string \| undefined` | Optional `"crt"` preset or custom WGSL `post_process()` snippet |
+| Prop                                              | Type                  | Description                                                                                |
+| ------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------ |
+| `sessionId`                                       | `number` (`u64`)      | Registry session ID for `acquire_scene(id)` / `nsh_ghostty_surface_packet_encode(id, ...)` |
+| `frameRev`                                        | `number` (`u64`)      | Monotonic frame counter bumped every time a new `GpuScene` is published                    |
+| `width`, `height`                                 | `number`              | Logical surface size in points                                                             |
+| `fontFamily`, `fontSize`, `lineHeight`, `padding` | `string` / `number`   | Typography and cell layout metrics                                                         |
+| `theme`                                           | `string`              | Active terminal theme preset name                                                          |
+| `focused`                                         | `boolean`             | Focus state for cursor style & keyboard capture                                            |
+| `ligatures`                                       | `boolean`             | Enable/disable OpenType ligatures (`liga`/`calt`/`clig`)                                   |
+| `postProcessShader`                               | `string \| undefined` | Optional `"crt"` preset or custom WGSL `post_process()` snippet                            |
 
 ---
 
@@ -168,6 +168,7 @@ fn post_process(uv: vec2<f32>, color: vec4<f32>, time: f32) -> vec4<f32> {
 ## 4. Mini-Program Integration (微信小程序 / 支付宝小程序)
 
 Mini-Programs consume strict binary `GHFR` v2 packets (including Color Emoji and Kitty Graphics inline images) via `src/gpu/`:
+
 - `createMiniProgramTerminal(...)` mounts directly onto **`<canvas type="webgl2">`** (`WebGL2TerminalRenderer` with Pass 1 Quads, Pass 2 Text + Color Emoji, Pass 3 Kitty Graphics) and throws a clear error if a WebGL 2 context is unavailable.
 - See the complete ready-to-open WeChat Mini-Program template in `examples/miniprogram/`.
 
@@ -193,22 +194,22 @@ terminal.renderPacket(new Uint8Array(arrayBufferFromWebSocket));
 
 ### Fixed 64-Byte Header
 
-| Byte Offset | Size | Field | Type | Notes |
-|---|---|---|---|---|
-| `0` | 4 | `magic` | `[u8; 4]` | ASCII `"GHFR"` (`0x47 0x48 0x46 0x52`) |
-| `4` | 2 | `version` | `u16` | `2` (strictly enforced; obsolete v1 packets are rejected) |
-| `6` | 2 | `flags` | `u16` | Bit 0 `LIGATURES`, Bit 1 `HAS_IMAGES`, Bit 2 `HAS_POST_PROCESS` |
-| `8` | 8 | `revision` | `u64` | Monotonic frame revision |
-| `16` | 2 | `cols` | `u16` | Grid columns |
-| `18` | 2 | `rows` | `u16` | Grid rows |
-| `20` | 4 | `width` | `f32` | Logical surface width |
-| `24` | 4 | `height` | `f32` | Logical surface height |
-| `28` | 4 | `cell_width` | `f32` | Monospace cell width |
-| `32` | 4 | `line_height` | `f32` | Row height |
-| `36` | 4 | `padding` | `f32` | Inner surface padding |
-| `40` | 16 | `clear_color` | `[f32; 4]` | Straight sRGB RGBA in `0.0..=1.0` |
-| `56` | 4 | `quad_count` | `u32` | Number of 48-byte `QuadInstance` records at offset `64` |
-| `60` | 4 | `glyph_run_count` | `u32` | Number of variable-length `GpuGlyphRun` records after quads |
+| Byte Offset | Size | Field             | Type       | Notes                                                           |
+| ----------- | ---- | ----------------- | ---------- | --------------------------------------------------------------- |
+| `0`         | 4    | `magic`           | `[u8; 4]`  | ASCII `"GHFR"` (`0x47 0x48 0x46 0x52`)                          |
+| `4`         | 2    | `version`         | `u16`      | `2` (strictly enforced; obsolete v1 packets are rejected)       |
+| `6`         | 2    | `flags`           | `u16`      | Bit 0 `LIGATURES`, Bit 1 `HAS_IMAGES`, Bit 2 `HAS_POST_PROCESS` |
+| `8`         | 8    | `revision`        | `u64`      | Monotonic frame revision                                        |
+| `16`        | 2    | `cols`            | `u16`      | Grid columns                                                    |
+| `18`        | 2    | `rows`            | `u16`      | Grid rows                                                       |
+| `20`        | 4    | `width`           | `f32`      | Logical surface width                                           |
+| `24`        | 4    | `height`          | `f32`      | Logical surface height                                          |
+| `28`        | 4    | `cell_width`      | `f32`      | Monospace cell width                                            |
+| `32`        | 4    | `line_height`     | `f32`      | Row height                                                      |
+| `36`        | 4    | `padding`         | `f32`      | Inner surface padding                                           |
+| `40`        | 16   | `clear_color`     | `[f32; 4]` | Straight sRGB RGBA in `0.0..=1.0`                               |
+| `56`        | 4    | `quad_count`      | `u32`      | Number of 48-byte `QuadInstance` records at offset `64`         |
+| `60`        | 4    | `glyph_run_count` | `u32`      | Number of variable-length `GpuGlyphRun` records after quads     |
 
 ### Payload Sections
 

@@ -7,46 +7,18 @@
 [![libghostty-vt](https://img.shields.io/badge/libghostty--vt-1.0.1-7aa2f7)](https://ghostty.org)
 [![License](https://img.shields.io/badge/license-Apache--2.0-9ece6a)](LICENSE)
 
-为 [Native Shell (NSH 0.7+)](https://nsh.dev) 打造的 **Ghostty 官方 `libghostty-vt` 1.0.1** 终端引擎组件（Rust + TSX 混合 `nshm`），内置 **120Hz `wgpu` GPU 渲染管线**、彩色 Emoji RGBA 图集、OpenType 编程连字、3 层 Kitty Graphics 内联图片、OSC 133 语义提示符跳转、URL/文件路径自动识别与悬停高亮、运行时自定义主题 JSON、自定义 WGSL 后处理着色器，并完整覆盖 **macOS（含独立真机 TTY Metal 应用 `examples/macos/`）、iOS、Windows、Linux、Android、鸿蒙 HarmonyOS（零胶水纯 Rust `nsh-platform-harmonyos` 120Hz GPU Surface：MateBook Pro Maleoon 916 真机实测纯 Rust GPU 119.8 FPS / 缓存 ArkUI Canvas 119.4 FPS）、微信/支付宝小程序（WebGL 2）以及 Web（`ghostty-vt.wasm` + WebGL 2）**。
+`nsh-ghostty` 为 [Native Shell (NSH 0.7+)](https://nsh.dev) 接入 Ghostty 官方 **`libghostty-vt` 1.0.1** 终端引擎，提供 **Rust + TSX 一等支持的 `nshm` 组件**。内置多 Pass `wgpu` GPU 渲染管线与 NSH Canvas 备选路径，支持彩色 Emoji、OpenType 编程连字、Kitty Graphics 内联图像、OSC 133 语义提示符，并覆盖桌面端、移动端、鸿蒙 HarmonyOS、Web 与小程序等多平台渲染。
 
 ---
 
 ## 核心特性
 
-- **Rust（RS）与 TSX 双端一等公民**：Rust 下使用 `ghostty_terminal()` / `ghostty_provider()`，TSX 下使用 `<GhosttyTerminal>` / `<GhosttyProvider>`，共享同一套 `libghostty-vt` 引擎与 GPU/Canvas 渲染管线。
-- **120Hz 实例化 `wgpu` GPU 管线**：每帧仅 2–3 次 Draw Call（Pass 1 实例化四边形 + 解析式 GPU 波浪下划线；Pass 2 `R8Unorm` 灰度字形 + `Rgba8Unorm` 彩色 Emoji 双图集、`swash` OpenType 连字与感知 sRGB 混合；Pass 3 Kitty Graphics 三层 Z-order 内联图像；可选全屏自定义 WGSL 后处理如自适应 CRT 扫描线），同时保留 NSH 批量 Canvas 渲染路径（`renderer?: "auto" | "gpu" | "canvas"`）。
-- **零胶水纯 Rust 鸿蒙 120Hz 集成**：在 `target_env = "ohos"` 下，`native/src/gpu/ohos_host.rs` 在 `#[native_module("nsh-ghostty/native")]` 中直接通过 `nsh-platform-harmonyos` 的 `register_gpu_surface` 注册 `"nsh-ghostty.surface"` —— 零 C 文件、零 ArkTS `BuilderNode` 封装、零 `dlsym` 胶水、零额外 `.so`、零打包后工程脚本修改。
-- **独立 macOS 真机 TTY Metal 应用（`examples/macos/`）**：集成 `GhosttyPty`（`portable-pty` 本地真实登录 Shell）与 Apple Metal `#[native_components(macos)]`（`PlatformSurface::attach_macos_ns_view`），一条 `nsh package examples/macos --target macos` 即可打包原生 `.app`。
-- **完整现代终端协议**：16/256/24-bit 真彩色、全部 5 种下划线样式（`4:1`–`4:5`）与 SGR 58 下划线颜色、CJK/Emoji ZWJ 宽字符零漂移对齐、窗口缩放自动重排（Reflow）、Kitty 键盘协议、SGR 鼠标上报、括号粘贴、焦点上报（Mode 1004）、DEC 2026 同步输出防撕裂、OSC 2/7/8/9/9;4/52（读写）/133/777、历史滚动搜索、交互式滚动条拖拽、右键 `<TerminalContextMenu>`、移动端 `<TerminalTouchBar>` 虚拟键条与二进制状态快照。
-- **零改造替换内置 `<Terminal>`**：将 `nsh/base` 的 `<Terminal>` 包裹在 `<GhosttyProvider>`（或 Rust 中调用 `ghostty_provider()` / `provide_ghostty_emulator()`）中，即可无缝切换至 `libghostty-vt` 引擎。
-- **全平台 GPU 扩展协议（严格 `GHFR v2` + 跨平台 C-ABI + WASM + 小程序）**：零 JSON 紧凑二进制 `GHFR v2` GPU 帧包（`GhosttySession.gpuPacket()`）、平台无关 C-ABI（`nsh_ghostty_surface_packet_encode` / `nsh_ghostty_surface_revision` / `nsh_ghostty_surface_register_backend`，面向 iOS Swift / Android JNI / 自定义宿主）、纯 WebGL 2 GPU 渲染器（`src/gpu/` 与 `examples/miniprogram/`）、以及官方 `ghostty-vt.wasm` 加载器（`src/wasm/ghosttyWasm.ts`）。
-
----
-
-## 架构总览
-
-```mermaid
-flowchart LR
-  VT["GhosttyEngine<br/>(libghostty-vt 1.0.1)"] -->|"Arc&lt;FrameRow&gt; 脏行缓存<br/>+ Kitty 图片 + OSC 133"| FRAME["TerminalFrame"]
-  FRAME -->|"build_gpu_scene()<br/>严格 O(viewport)"| SCENE["GpuScene IR<br/>(Quads + GlyphRuns + Images + WGSL)"]
-  FRAME -->|"NSH Canvas"| CANVAS["NSH 批量 Canvas Painter<br/>(鸿蒙缓存 Canvas 119.4 FPS)"]
-  SCENE -->|"PlatformSurface (2-3 Draw Calls)"| WGPU["wgpu 29 渲染器<br/>(Metal / Vulkan / DX12 / GLES)"]
-  SCENE -->|"ohos_host.rs -> register_gpu_surface<br/>(零 C/ArkTS 胶水)"| HMOS["HarmonyOS 120Hz XComponent<br/>(119.8 FPS Maleoon 916)"]
-  SCENE -->|"GHFR v2 二进制帧包"| MP["WebGL 2 / 微信小程序<br/>(src/gpu/ + examples/miniprogram/)"]
-  WASM["官方 ghostty-vt.wasm<br/>(src/wasm/ghosttyWasm.ts)"] --> MP
-```
-
-### 目录结构
-
-- `native/src/`：`engine.rs`、`painter.rs`、`component.rs`、`emulator.rs`、`input.rs`、`theme.rs`、`session.rs`、`gpu/`（`scene`、`packet` 严格 GHFR v2、`registry`、`shaders`、`atlas` 双图集、`shaper` 连字、`wgpu_renderer`、`surfaces` 统一六端窗口句柄、`ohos_host` 纯 Rust 鸿蒙 120Hz GPU Surface、`cabi` 跨平台 C-ABI）。
-- `src/`：TSX 组件套件（`GhosttyTerminal.tsx`、`TerminalSearchBar.tsx`、`TerminalStatusBar.tsx`、`TerminalTouchBar.tsx`、`TerminalContextMenu.tsx`、`controller.ts`、`themes.ts`、`gpu/`、`wasm/ghosttyWasm.ts`）。
-- `scripts/`：`build-libghostty-ohos.sh` 与 `build-libghostty-android.sh`（Zig 0.17 交叉编译官方 `libghostty-vt 1.0.1` 静态库）。
-- `example/`：跨平台 TSX 演示应用与 E2E 测试。
-- `examples/rust_terminal.rs`：纯 Rust（RS）独立示例（覆盖 `ghostty_terminal()` 与 `ghostty_provider()`）。
-- `examples/macos/`：独立 macOS 真机 TTY Metal 应用（`GhosttyPty` + Apple Metal `#[native_components(macos)]` + `nsh package examples/macos --target macos`）。
-- `examples/harmonyos/`：零胶水鸿蒙 120Hz 真机演示与双路径性能回归工程。
-- `examples/miniprogram/`：可直接导入微信开发者工具的微信小程序 `GHFR v2` WebGL 2 GPU 终端示例。
-- `docs/platform-extension.md`：鸿蒙、macOS Metal、小程序、WebGL 2 及自定义 `nshm` 平台扩展详细指南。
+- **Rust（RS）与 TSX 双端一等公民**：Rust 下使用 `ghostty_terminal()` / `ghostty_provider()`，TSX 下使用 `<GhosttyTerminal>` / `<GhosttyProvider>`，共享同一套 `libghostty-vt` 引擎与渲染管线。
+- **多 Pass `wgpu` GPU 管线与 Canvas 回退**：支持实例化四边形与解析式波浪下划线、`R8Unorm` 灰度字形 + `Rgba8Unorm` 彩色 Emoji 双图集、`swash` OpenType 连字与感知 sRGB 混合、3 层 Z-order Kitty Graphics 内联图像，以及可选自定义 WGSL 后处理着色器；同时保留 NSH 批量 Canvas 渲染路径（`renderer?: "auto" | "gpu" | "canvas"`）。
+- **完整现代终端协议**：支持 16/256/24-bit 真彩色、5 种下划线样式（`4:1`–`4:5`）与 SGR 58 自定义颜色、CJK/ZWJ 宽字符对齐与缩放重排（Reflow）、Kitty 键盘协议（`CSI > u`）、SGR 鼠标上报、括号粘贴、焦点上报（Mode 1004）、DEC 2026 同步输出、OSC 2/7/8/9/9;4/52（读写）/133/777、URL 与文件路径自动识别、滚动历史搜索及 CRC 校验二进制状态快照。
+- **内置 UI 组件与运行时主题**：提供 8 套预设主题与运行时 `customTheme` JSON 补丁，内置 `<TerminalSearchBar>`、`<TerminalStatusBar>`、`<TerminalTouchBar>` 和 `<TerminalContextMenu>`。
+- **零改造替换内置 `<Terminal>`**：将 `nsh/base` 的 `<Terminal>` 包裹在 `<GhosttyProvider>`（或 Rust 中使用 `ghostty_provider()` / `provide_ghostty_emulator()`）中，即可无缝切换至 `libghostty-vt` 引擎。
+- **全平台渲染扩展能力**：提供统一六端原生窗口句柄封装 `PlatformSurface`（macOS / iOS / Windows / Linux / Android）、基于 `nsh-platform-harmonyos` `register_gpu_surface` 的纯 Rust HarmonyOS GPU Surface、独立 macOS Metal PTY 示例应用（`examples/macos/`）、紧凑二进制 `GHFR v2` GPU 帧包与跨平台 C-ABI、适用于浏览器和小程序的 WebGL 2 渲染器，以及官方 `ghostty-vt.wasm` 加载器。
 
 ---
 
@@ -60,21 +32,25 @@ nsh add github:richerfu/nsh-ghostty        # 从 GitHub 安装
 nsh add --path ../nsh-ghostty              # 本地路径开发
 ```
 
-Rust 工程直接依赖（`Cargo.toml`）：
+在纯 Rust NSH 工程中添加依赖（`Cargo.toml`）：
 
 ```toml
 [dependencies]
 nsh-ghostty = "0.1"
 # 可选特性：
-#   default = ["gpu"]   # 启用 wgpu 29 GPU 管线 + swash 连字 + 彩色 Emoji 图集
+#   default = ["gpu"]   # 启用 wgpu 29 Metal/Vulkan/DX12/GLES + swash 连字 + 彩色 Emoji 图集
 #   pty                 # 启用 portable-pty 桌面本地伪终端（GhosttyPty）
+# nsh-ghostty = { version = "0.1", features = ["pty"] }
+# nsh-ghostty = { version = "0.1", default-features = false } # 仅保留 Canvas 最小构建
 ```
 
 ---
 
-## 快速开始（TSX & Rust）
+## 快速开始
 
-### 1. TSX — `<GhosttyTerminal>` + `createTerminalController()`
+### 1. `<GhosttyTerminal>` / `ghostty_terminal()`
+
+**TSX：**
 
 ```tsx
 import { mount, View } from "nsh";
@@ -89,7 +65,7 @@ function App() {
   });
 
   const socket = new WebSocket("wss://example.com/shell");
-  socket.onmessage = (e) => controller.write(String(e.data));
+  socket.onmessage = (event) => controller.write(String(event.data));
 
   return (
     <View style={{ flex: 1 }}>
@@ -100,6 +76,8 @@ function App() {
         showTouchBar="auto"
         autoDetectLinks
         clipboardRead
+        cursorStyle="block"
+        macosOptionAsAlt="left"
         onData={({ data }) => socket.send(data)}
         onResize={({ cols, rows }) =>
           socket.send(JSON.stringify({ type: "resize", cols, rows }))
@@ -115,7 +93,7 @@ function App() {
 mount(App);
 ```
 
-### 2. Rust — `ghostty_terminal()` 与 `ghostty_provider()`
+**Rust（`use nsh_ghostty::*;`）：**
 
 ```rust
 use nsh_core::prelude::*;
@@ -132,6 +110,7 @@ pub fn NativeTerminalView() -> impl IntoElement {
         .ligatures(true)
         .auto_detect_links(true)
         .scrollback(10_000)
+        .cursor_style(GhosttyCursorStyle::Block)
         .on_data(move |data: &SharedString| {
             if let Some(api) = term_ref.api::<GhosttyTerminalApi>() {
                 api.write_bytes(data.as_bytes());
@@ -144,14 +123,56 @@ pub fn NativeTerminalView() -> impl IntoElement {
         })
         .flex_1()
 }
+```
+
+### 2. 零改造替换 `<GhosttyProvider>` / `ghostty_provider()`
+
+**TSX：**
+
+```tsx
+import { mount } from "nsh";
+import { Terminal, type TerminalRef } from "nsh/base";
+import { GhosttyProvider } from "nsh-ghostty";
+
+function App() {
+  let term: TerminalRef | undefined;
+
+  return (
+    <GhosttyProvider>
+      <Terminal
+        ref={(r) => {
+          term = r;
+          term.write("\x1b[1;36mPowered by libghostty-vt!\x1b[0m\r\n");
+        }}
+        onData={({ data }) => term?.write(data)}
+        class="flex-1 bg-card px-3 py-2"
+      />
+    </GhosttyProvider>
+  );
+}
+
+mount(App);
+```
+
+**Rust：**
+
+```rust
+use nsh_core::prelude::*;
+use nsh_ghostty::*;
 
 #[component]
-pub fn DropInProviderView() -> impl IntoElement {
+pub fn DropInWrapperView() -> impl IntoElement {
     ghostty_provider().child(nsh_base::terminal().flex_1())
+}
+
+#[component]
+pub fn DropInContextView() -> impl IntoElement {
+    provide_ghostty_emulator();
+    nsh_base::terminal().flex_1()
 }
 ```
 
-### 3. 浏览器 WASM（`ghostty-vt.wasm`）与严格 `GHFR v2` 帧包
+### 3. 无头会话 `GhosttySession`、`GHFR v2` 与 `ghostty-vt.wasm`
 
 ```ts
 import {
@@ -164,18 +185,22 @@ import {
 console.log(Ghostty.capabilities());
 
 const session = new GhosttySession(80, 24, 5000);
-session.write("\x1b[1;36mHello Ghostty!\x1b[0m 🎨 -> =>\r\n");
-const scene = decodeGpuFramePacket(session.gpuPacket());
+session.setCustomTheme(JSON.stringify({ background: "#1b1433", cursor: "#ff7edb" }));
+session.write("\x1b]133;A\x07$ \x1b]133;B\x07test\r\n\x1b]133;C\x07https://ghostty.org\r\n\x1b]133;D;0\x07");
+
+const packet = session.gpuPacket(); // 二进制 GHFR v2 Uint8Array
+const scene = decodeGpuFramePacket(packet);
 session.dispose();
 
-const wasm = await createGhosttyWasmSession("/ghostty-vt.wasm", 80, 24);
-wasm.write("Running libghostty-vt in WebAssembly!\r\n");
-wasm.dispose();
+// 浏览器 / WebAssembly：加载官方 ghostty-vt.wasm（libghostty-vt 1.0.1 C/WASM ABI）
+const wasmSession = await createGhosttyWasmSession("/ghostty-vt.wasm", 80, 24);
+wasmSession.write("Hello from WebAssembly!\r\n");
+wasmSession.dispose();
 ```
 
-### 4. 独立 macOS 真机 TTY Metal 应用（`examples/macos/`）
+### 4. 独立 macOS Metal PTY 应用（`examples/macos/`）
 
-通过 `GhosttyPty`（真实本地 `$SHELL`）+ Apple Metal `#[native_components(macos)]` 打包并运行原生 macOS 终端应用：
+基于本地真实 Shell（`GhosttyPty` / `$SHELL`）与 Apple Metal（`#[native_components(macos)]` + `PlatformSurface::attach_macos_ns_view`）构建并运行原生 macOS 终端应用：
 
 ```sh
 nsh check examples/macos && nsh test examples/macos/App.test.tsx
@@ -185,61 +210,163 @@ open "examples/macos/.nsh/out/Ghostty NSH.app"
 
 ---
 
-## 平台支持矩阵
+## 特性对比
 
-| 平台 | VT 引擎 | GPU / 渲染路径 | 说明 |
-| --- | --- | --- | --- |
-| **macOS** | `libghostty-vt 1.0.1`（预编译 XCFramework） | `wgpu 29` Metal（感知 sRGB `Bgra8Unorm`，2–3 Draw Calls）+ Canvas | 统一 `PlatformSurface::attach_macos_ns_view` + 独立真机 TTY Metal 应用（[examples/macos/](examples/macos/)） |
-| **iOS** | `libghostty-vt 1.0.1`（预编译 XCFramework） | `wgpu 29` Metal + Canvas | 触摸滚动、双指缩放、`<TerminalTouchBar>` |
-| **Windows** | `libghostty-vt 1.0.1` | `wgpu 29` DX12 / Vulkan + Canvas | 支持可选 `pty` 特性 |
-| **Linux** | `libghostty-vt 1.0.1` | `wgpu 29` Vulkan（Wayland/Xlib）+ Canvas | 支持可选 `pty` 特性 |
-| **Android** | `libghostty-vt 1.0.1`（通过 `scripts/build-libghostty-android.sh` + `GHOSTTY_VT_LIB_DIR` 链接） | `wgpu 29` Vulkan + Canvas | 支持触摸与虚拟快捷键条 |
-| **HarmonyOS（鸿蒙）** | `libghostty-vt 1.0.1`（通过 `scripts/build-libghostty-ohos.sh` + `GHOSTTY_VT_LIB_DIR` 链接） | 零胶水纯 Rust `native/src/gpu/ohos_host.rs`（`register_gpu_surface` + `wgpu` GLES/Vulkan `XComponent`）+ 缓存 120Hz ArkUI Canvas | 真机 MateBook Pro Maleoon 916 实测：纯 Rust GPU **119.8 FPS** / 缓存 Canvas **119.4 FPS**（[examples/harmonyos/](examples/harmonyos/)） |
-| **微信 / 支付宝小程序** | 远端 `GhosttySession.gpuPacket()` 或 `ghostty-vt.wasm` | 纯 WebGL 2 GPU（`<canvas type="webgl2">`，严格 `GHFR v2`） | 见 [examples/miniprogram/](examples/miniprogram/) |
-| **Web（`wasm32`）** | 官方 `ghostty-vt.wasm`（`src/wasm/ghosttyWasm.ts`） | `WebGL2TerminalRenderer` / NSH Web Canvas | 零原生符号泄漏 |
-
----
-
-## 真机与桌面性能实测
-
-### Apple M2 Max（macOS，`wgpu-metal`）
-
-- **2 MiB ANSI 真彩色流吞吐**：**396.7 MB/s**（`5.04 ms`）
-- **120×40 单行增量更新**：**avg 10 µs / p95 11 µs**（`Arc<FrameRow>` 缓存命中率 **97.5%**）
-- **120Hz 连续 240 帧（`feed + frame + GpuScene + GHFR`）**：**avg 42 µs / p95 179 µs**（远低于 `8.33 ms` 120Hz 预算）
-- **Metal GPU 离屏实测（80×24 × 60 帧，含像素回读）**：**avg 1.45 ms / p95 1.62 ms**，**2 Draw Calls/帧**
-- **Metal GPU 综合负载（连字 + 彩色 Emoji + Kitty Graphics 内联图片）**：**avg 1.47 ms / p95 1.65 ms**，**3 Draw Calls/帧**（CPU `GHFR v2` 打包仅 **13 µs**）
-
-### 华为 MateBook Pro `HAD-W32`（HarmonyOS 7.0 API 26，Kirin X90 / Maleoon 916，3120×2080@120Hz）
-
-零 C/ArkTS 胶水双路径实机对比（仅含 `libnsh_platform_harmonyos.so` 与原生 `Index.ets`）：
-
-| 指标 | 旧版未缓存 ArkUI Canvas | 缓存 ArkUI Canvas + 120Hz 投票（`renderer="canvas"`） | 纯 Rust GPU `XComponent`（`ohos_host.rs`，`renderer="auto"`） |
-| --- | --- | --- | --- |
-| 120 帧实时流式滚动 | `60.1 FPS`（`avg 16.63 ms`） | **`119.4 FPS`**（**+98.7%**，`avg 8.37 ms`，`p50 8.33 ms`，`p95 10.58 ms`，**0 慢帧**） | **`119.8 FPS`**（`avg 8.35 ms`，`p50 8.32 ms`，`p95 8.92 ms`，`max 10.87 ms`，**0 慢帧**） |
-| 硬件 `RenderService` 120Hz 计数实证 | `60Hz` 锁定 | **`+122` 帧 @ 120Hz / `+0` @ 60Hz**（`DisplaySync 120.1 Hz`） | **`+127` 帧 @ 120Hz / `+0` @ 60Hz**（`DisplaySync 120.0 Hz`） |
-| VT 吞吐（2K ANSI + CJK + Emoji + 连字） | — | **`68.52 MB/s`**（`3.89 ms`） | **`86.95 MB/s`**（`3.06 ms`） |
-| 10,000 字符超长行 / 5K 滚回写入 | `0.13 ms` / `4.68 ms` | **`0.07 ms`** / **`2.53 ms`** | **`0.03 ms`** / **`2.30 ms`** |
-| Maleoon 916 稳态 GPU 耗时 / CRT WGSL | — | `OH_Drawing` 字形缓存 | **`avg 4.22 ms/帧`**（`2–3 Draw Calls`），CRT 编译 **`14.88 ms`** |
+| 能力 | `nsh/base`（`VtEmulator`） | `nsh-ghostty`（`libghostty-vt` 1.0.1） |
+| --- | --- | --- |
+| 16 / 256 / 24-bit 真彩色 | 支持 | 支持 |
+| 下划线样式（`4:1`–`4:5`）与 SGR 58 颜色 | 仅单下划线 | 单线、双线、波浪线（GPU 解析正弦波）、点线、虚线 + 自定义颜色 |
+| 彩色 Emoji（`🎨🚀🔥`） | 平台文本渲染 | GPU + Canvas 双通道图集（`R8Unorm` + `Rgba8Unorm` 彩色 Emoji） |
+| OpenType 编程连字（`-> => != ===`） | 不支持 | `swash::shape::ShapeContext` + 4096 项 LRU 缓存 |
+| Kitty Graphics 协议（内联图像） | 不支持 | 3 层 Z-order GPU 纹理（`BelowBackground` / `BelowText` / `AboveText`）+ Canvas + `GHFR v2` |
+| OSC 133 语义提示符 | 不支持 | 提示符边栏标记、`jumpToPrevPrompt()`、`jumpToNextPrompt()`、`selectCommandOutput()` |
+| URL 与文件路径自动识别 | 不支持 | 悬停下划线 + Cmd/Ctrl 点击打开 OSC 8、`https://`、`file://`、`path:line:col` |
+| 运行时自定义主题与后处理着色器 | 静态主题 Token | 运行时 JSON 主题补丁（`customTheme`）+ 自定义 WGSL 片段着色器（`postProcessShader` / 自适应 CRT） |
+| Kitty 键盘协议（`CSI > u`）与 SGR 鼠标 | 不支持 | 原生 `libghostty-vt` 键盘与鼠标编码器 |
+| OSC 2 / 7 / 8 / 9 / 9;4 / 52（读写）/ 777 | 仅支持 OSC 0/2 | 完整类型化 NSH 事件 + `replyClipboardRead()` |
+| 同步输出（DEC 2026） | 不支持 | 帧缓冲保持与防撕裂刷新 |
+| 历史搜索、滚动条拖拽与右键菜单 | 不支持 | 全历史搜索、滚动条滑块拖拽、`<TerminalSearchBar>`、`<TerminalContextMenu>`、`<TerminalTouchBar>` |
+| 二进制 VT 状态快照 | 不支持 | 带 CRC 校验的 `snapshot()` / `restoreSnapshot()` |
+| 桌面本地 PTY（`GhosttyPty`） | 不支持 | 可选 `pty` Cargo 特性（`portable-pty` 非阻塞读取，见 `examples/macos/`） |
 
 ---
 
-## 常用开发与验证命令
+## 平台支持
+
+| 平台 | VT 引擎 | GPU / 渲染路径 | 集成方式 |
+| --- | --- | --- | --- |
+| **macOS**（Apple Silicon & Intel） | `libghostty-vt 1.0.1`（预编译 XCFramework） | `wgpu 29` Metal（`Bgra8Unorm` 感知 sRGB）+ Canvas | 统一 `PlatformSurface::attach_macos_ns_view` + 独立 Metal PTY 应用（[examples/macos/](examples/macos/)） |
+| **iOS** | `libghostty-vt 1.0.1`（预编译 XCFramework） | `wgpu 29` Metal（`UiKitWindowHandle`）+ Canvas | 触摸滚动、双指缩放、`<TerminalTouchBar>` |
+| **Windows** | `libghostty-vt 1.0.1` | `wgpu 29` DX12 / Vulkan（`Win32WindowHandle`）+ Canvas | 支持可选 `pty` 特性 |
+| **Linux** | `libghostty-vt 1.0.1` | `wgpu 29` Vulkan（`Wayland` / `Xlib`）+ Canvas | 支持可选 `pty` 特性 |
+| **Android** | `libghostty-vt 1.0.1`（通过 `scripts/build-libghostty-android.sh` + `GHOSTTY_VT_LIB_DIR` 链接） | `wgpu 29` Vulkan（`AndroidNdkWindowHandle`）+ Canvas | 触摸滚动与 `<TerminalTouchBar>` |
+| **HarmonyOS（鸿蒙）** | `libghostty-vt 1.0.1`（通过 `scripts/build-libghostty-ohos.sh` + `GHOSTTY_VT_LIB_DIR` 链接） | 纯 Rust `native/src/gpu/ohos_host.rs`（`register_gpu_surface` + `wgpu 29` GLES/Vulkan `XComponent`）+ ArkUI Canvas | 详见 [examples/harmonyos/](examples/harmonyos/) |
+| **微信 / 支付宝小程序** | 远端 `GhosttySession.gpuPacket()` 或 `ghostty-vt.wasm` | WebGL 2 GPU（`<canvas type="webgl2">`，`GHFR v2`） | 可直接导入示例见 [examples/miniprogram/](examples/miniprogram/) |
+| **Web（`wasm32`）** | 官方 `ghostty-vt.wasm`（`src/wasm/ghosttyWasm.ts`） | `WebGL2TerminalRenderer` / NSH Web Canvas | 浏览器 WASM + WebGL 2 |
+
+HarmonyOS、macOS Metal、小程序、WebGL 2 与自定义 `nshm` Surface 扩展指南请参阅 **[docs/platform-extension.md](docs/platform-extension.md)**。
+
+---
+
+## 架构与目录结构
+
+```mermaid
+flowchart LR
+  VT["GhosttyEngine (libghostty-vt 1.0.1)"] -->|"Arc FrameRow 缓存 + Kitty 图片 + OSC 133"| FRAME["TerminalFrame"]
+  FRAME -->|"build_gpu_scene()"| SCENE["GpuScene IR (Quads, GlyphRuns, Images, WGSL)"]
+  FRAME -->|"NSH Canvas"| CANVAS["NSH 批量 Canvas Painter"]
+  SCENE -->|"PlatformSurface"| WGPU["wgpu 29 渲染器 (Metal / Vulkan / DX12 / GLES)"]
+  SCENE -->|"ohos_host.rs -> register_gpu_surface"| HMOS["HarmonyOS XComponent (wgpu GLES/Vulkan)"]
+  SCENE -->|"GHFR v2 二进制帧包"| MP["WebGL 2 / 小程序 (src/gpu, examples/miniprogram)"]
+  WASM["官方 ghostty-vt.wasm (src/wasm/ghosttyWasm.ts)"] --> MP
+```
+
+### 目录结构
+
+```text
+nsh.json                        nshm 清单（"nsh-ghostty" -> src/index.ts，要求 nsh >=0.7.0）
+Cargo.toml                      注册 #[native_module("nsh-ghostty/native")] 的 Rust Crate
+LICENSE / NOTICE / THIRD_PARTY_LICENSES.md
+native/src/
+  lib.rs                        Crate 导出与 #[native_module("nsh-ghostty/native")] 入口
+  engine.rs                     libghostty-vt 1.0.1 + Arc<FrameRow> 缓存、Kitty 图片、OSC 133、自动链接、OSC 52
+  painter.rs                    批量 NSH Canvas 绘制器（5 种下划线、OSC 133 边栏、悬停链接、内联图片）
+  component.rs                  <GhosttyTerminal> / ghostty_terminal()（GPU Surface + Canvas、IME、滚动条拖拽、触摸）
+  emulator.rs                   实现 nsh_base::TerminalEmulator 的 GhosttyEmulator 与 <GhosttyProvider>
+  input.rs                      NSH KeyEvent -> Kitty/xterm 按键编码器与 IME SinkText 辅助
+  theme.rs                      8 套内置主题与 CustomThemePatch 运行时 JSON 覆盖
+  session.rs                    GhosttySession、Ghostty（含 capabilities()）及可选 GhosttyPty（pty 特性）
+  gpu/                          scene.rs、packet.rs（GHFR v2）、registry.rs、shaders.rs、atlas.rs（R8+RGBA8）、
+                                shaper.rs（swash 连字）、wgpu_renderer.rs、surfaces.rs、ohos_host.rs、cabi.rs
+src/
+  types.ts / themes.ts          完整 TypeScript 类型定义与 UI 面板配色 Token
+  controller.ts                 响应式 TerminalController 与 createTerminalController()
+  GhosttyTerminal.tsx           集成控制器、搜索栏、右键菜单、虚拟键条与状态栏的 TSX 组件
+  TerminalSearchBar.tsx         随主题联动的悬浮搜索栏
+  TerminalStatusBar.tsx         随主题联动的状态栏（标题、工作目录、OSC 9;4 进度、响铃、网格、渲染器）
+  TerminalTouchBar.tsx          移动端虚拟快捷键条（ESC、TAB、粘滞 CTRL、^C、方向键、滚至顶/底）
+  TerminalContextMenu.tsx       开箱即用的右键上下文菜单与菜单项构建器
+  gpu/                          零拷贝 GHFR v2 解码器、WebGL2TerminalRenderer、MiniProgramTerminalAdapter
+  wasm/ghosttyWasm.ts           官方 ghostty-vt.wasm 加载器与 GhosttyWasmSession（libghostty-vt 1.0.1 C/WASM ABI）
+  index.ts                      顶层导出入口
+scripts/                        build-libghostty-ohos.sh 与 build-libghostty-android.sh（Zig 0.17 交叉编译）
+docs/platform-extension.md      HarmonyOS、macOS Metal、小程序、WebGL 2 与自定义 nshm Surface 扩展指南
+example/                        跨平台 TSX 演示应用与 E2E 测试套件
+examples/rust_terminal.rs       纯 Rust（RS）独立示例（涵盖 ghostty_terminal() 与 ghostty_provider()）
+examples/macos/                 独立 macOS Metal PTY 应用（GhosttyPty + #[native_components(macos)]）
+examples/harmonyos/             HarmonyOS 集成示例
+examples/miniprogram/           微信小程序 GHFR v2 WebGL 2 示例工程
+```
+
+---
+
+## API 参考
+
+### `<GhosttyTerminal>` Props
+
+| Prop | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `controller` | `TerminalController` | — | 响应式控制器，将终端事件同步到信号并转发命令调用。 |
+| `renderer` | `"auto" \| "gpu" \| "canvas"` | `"auto"` | 注册原生 GPU Surface 时优先使用 GPU（否则回退 Canvas），也可强制 GPU 或 Canvas。 |
+| `theme` | `TerminalThemeName` | `"auto"` | `"auto"`、`"ghostty-dark"`、`"ghostty-light"`、`"tokyo-night"`、`"catppuccin-mocha"`、`"solarized-dark"`、`"solarized-light"` 或 `"gruvbox-dark"`。 |
+| `customTheme` | `string \| CustomThemeConfig \| null` | `null` | 运行时 JSON 主题补丁，可覆盖背景、前景、光标、选区、搜索高亮或调色板。 |
+| `ligatures` | `boolean` | `true` | 通过 `swash` 启用 OpenType 编程连字（`->`、`=>`、`!=`、`===`）。 |
+| `autoDetectLinks` | `boolean` | `true` | 自动识别并在悬停时下划线标记 URL（`https://...`、`file://...`）与 `path:line:col` 路径。 |
+| `clipboardRead` | `boolean` | `false` | 允许程序通过 OSC 52 `?` 查询剪贴板（触发 `onClipboardRead`）。 |
+| `clipboardWrite` | `boolean` | `true` | 允许程序通过 OSC 52 写入剪贴板（触发 `onClipboardWrite`）。 |
+| `postProcessShader` | `string \| null` | `null` | 自定义 WGSL 后处理片段函数（`fn post_process(uv, color, time) -> vec4<f32>`）。 |
+| `showSearchBar` | `boolean` | `true` | 当 `controller.searchOpen()` 为 `true` 时自动渲染 `<TerminalSearchBar>`。 |
+| `showStatusBar` | `boolean` | `false` | 提供 `controller` 时在底部渲染 `<TerminalStatusBar>`。 |
+| `showTouchBar` | `boolean \| "auto"` | `false` | 渲染移动端 `<TerminalTouchBar>` 快捷键条（`"auto"` 在触摸设备上自动启用）。 |
+| `showContextMenu` | `boolean` | `false` | 提供 `controller` 时在右键点击后自动渲染 `<TerminalContextMenu>`。 |
+| `scrollback` | `number` | `10000` | 最大保留的历史回滚行数。 |
+| `fontFamily` / `fontSize` / `lineHeight` / `padding` | `string \| null` / `number` | mono / `13` / `18` / `8` | 字体配置与视口内边距。 |
+| `cursorStyle` / `cursorBlink` | `"block" \| "bar" \| "underline" \| "hollow"` / `boolean` | `"block"` / `false` | 光标形状与聚焦时的 530ms 闪烁开关。 |
+| `macosOptionAsAlt` / `mouseReporting` | `"false" \| "true" \| "left" \| "right"` / `boolean` | `"false"` / `true` | macOS Option 键映射策略与 VT 鼠标上报开关。 |
+
+### 事件列表
+
+`onData({ data })`、`onResize({ cols, rows })`、`onTitleChange({ title })`、`onPwdChange({ pwd })`、`onBell()`、`onClipboardWrite({ text })`、`onClipboardRead({ location })`、`onNotification({ title, body })`、`onProgress({ state, progress })`、`onSelectionChange({ text })`、`onHyperlinkClick({ url })`、`onContextMenu({ x, y, selection })`。
+
+### `GhosttyTerminalRef` 与 `TerminalController`
+
+- **响应式信号（`TerminalController`）**：`title()`、`pwd()`、`size()`、`bellCount()`、`progress()`、`selection()`、`lastNotification()`、`searchOpen()`、`searchQuery()`、`searchMatches()`、`theme()`、`renderer()`、`ligatures()`、`customTheme()`、`postProcessShader()`、`contextMenu()`、`fontSize()`、`lineHeight()`。
+- **命令式方法（`GhosttyTerminalRef` & `TerminalController`）**：`write(data)`、`writeRaw(bytes)`（Controller 上为 `writeBytes(bytes)`）、`reset()`、`clearScrollback()`、`focus()`、`blur()`、`paste(text)`、`replyClipboardRead(text)`、`scrollLines(delta)`、`scrollToTop()`、`scrollToBottom()`、`search(query)`、`findNext()`、`findPrev()`、`clearSearch()`、`selectAll()`、`clearSelection()`、`selectionText()`、`screenText()`、`text()`、`snapshot()`、`restoreSnapshot(data)`、`gpuPacket()`、`sessionId()`、`rendererBackend()`、`setCustomTheme(json)`、`jumpToPrevPrompt()`、`jumpToNextPrompt()`、`selectCommandOutput(col, row)`、`linkAt(col, row)`。
+- **额外异步状态读取（`GhosttyTerminalRef`）**：`title()`、`pwd()`、`cols()`、`rows()`、`isAlternateScreen()`、`isMouseTracking()`。
+- **Controller 便捷方法**：`openSearch()`、`closeSearch()`、`openContextMenu()`、`closeContextMenu()`、`setTheme()`、`setRenderer()`、`setLigatures()`、`setPostProcessShader()`、`setFontSize()`、`zoomIn()`、`zoomOut()`、`resetZoom()`。
+
+---
+
+## 开发与测试
 
 ```sh
-cargo test                                         # 默认 GPU 全套单元/集成/回归/性能测试
-cargo test --no-default-features                   # 纯 Canvas 最小构建测试
-cargo test --features pty                          # 桌面 PTY 测试
-cargo clippy --all-targets -- -D warnings          # 零警告静态检查
+# Rust 单元、导出、GPU、无头 RS 与特性测试
+cargo test
+cargo test --test gpu -- --nocapture
+cargo test --no-default-features
+cargo test --features pty
+cargo check --examples && cargo run --example rust_terminal
+
+# 格式、Clippy 静态检查与 crates.io 打包清单检查
+cargo fmt --all -- --check
+cargo fmt --manifest-path examples/macos/native/Cargo.toml --all -- --check
+cargo clippy --all-targets -- -D warnings
 cargo clippy --manifest-path examples/macos/native/Cargo.toml --all-targets -- -D warnings
-cargo check --lib --target wasm32-unknown-unknown  # WebAssembly 交叉检查
-./scripts/build-libghostty-ohos.sh                 # Zig 0.17 交叉编译官方 libghostty-vt 1.0.1（鸿蒙）
+cargo package --list --allow-dirty
+
+# 多平台交叉编译检查（HarmonyOS 与 Android 通过 Zig 0.17 交叉编译官方 libghostty-vt 1.0.1）
+cargo check --lib --target wasm32-unknown-unknown
+./scripts/build-libghostty-ohos.sh
 GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64" cargo check --lib --target aarch64-unknown-linux-ohos
-cargo run --example rust_terminal                  # 运行纯 Rust 示例
-nsh check example && nsh test example/App.test.tsx # NSH 0.7.0 TSX 类型检查与 E2E 测试
+./scripts/build-libghostty-android.sh
+GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-android-arm64-v8a" cargo check --lib --target aarch64-linux-android
+
+# NSH 0.7.0 TSX 类型检查、无头 E2E 测试与 macOS 原生应用打包
+nsh check example && nsh test example/App.test.tsx
 nsh check examples/harmonyos && nsh test examples/harmonyos/App.test.tsx
 nsh check examples/macos && nsh test examples/macos/App.test.tsx
-nsh package examples/macos --target macos          # 打包原生 macOS Metal 终端应用
+nsh package examples/macos --target macos
+nsh run example
 ```
 
 ---
@@ -247,4 +374,4 @@ nsh package examples/macos --target macos          # 打包原生 macOS Metal �
 ## 开源许可与第三方致谢
 
 - 本项目采用 **[Apache License 2.0](LICENSE)** 协议开源，详见 **[NOTICE](NOTICE)**。
-- 所有上游开源组件与许可证归属（Ghostty / `libghostty-vt 1.0.1` MIT、`ghostty-vt` Apache-2.0/MIT、Native Shell `nsh 0.7.0` 与 `nsh-platform-harmonyos 0.7.0` Apache-2.0、`wgpu`、`swash`、`portable-pty` 等）均已完整列于 **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**。
+- 完整的上游开源组件与许可证归属（Ghostty / `libghostty-vt 1.0.1` MIT、`ghostty-vt` Apache-2.0/MIT、Native Shell `nsh 0.7.0` 与 `nsh-platform-harmonyos 0.7.0` Apache-2.0、`wgpu`、`swash`、`portable-pty` 等）均列于 **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**。

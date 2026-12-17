@@ -1263,11 +1263,18 @@ fn ghostty_pty_spawns_shell_and_streams_output_non_blocking() {
     )
     .expect("spawn shell in PTY");
 
+    let mut terminal = engine(80, 24);
     let mut collected = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let chunk = pty.read();
         if !chunk.is_empty() {
+            // ConPTY asks for the initial cursor position before starting the shell.
+            for event in terminal.feed(&chunk) {
+                if let GhosttyEvent::PtyWrite(reply) = event {
+                    pty.write(reply);
+                }
+            }
             collected.extend_from_slice(&chunk);
             if String::from_utf8_lossy(&collected).contains("GHOSTTY_PTY_INTEGRATION_OK") {
                 break;

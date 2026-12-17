@@ -3,7 +3,7 @@
   "packages": [
     {
       "name": "nsh-ghostty",
-      "version": "0.1.0",
+      "version": "0.10.0",
       "path": "../..",
       "module": "nsh-ghostty/native",
       "exports": {
@@ -12,10 +12,10 @@
     },
     {
       "name": "nsh-platform-harmonyos",
-      "version": "0.7.0",
+      "version": "0.10.0",
       "source": "crates.io",
-      "checksum": "sha256-0547870d7ba0d546f88ab9e6f7337714f499cc90655f1239326c6cb6522a3f53",
-      "dir": "nsh-platform-harmonyos/0.7.0",
+      "checksum": "sha256-f772df311567835ca61f293fd38aa3c9e74f94e9bfcfc678399ca3dd3379f18e",
+      "dir": "nsh-platform-harmonyos/0.10.0",
       "platform": "harmonyos"
     }
   ]

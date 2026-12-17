@@ -151,10 +151,10 @@ jobs:
       - name: Install Bun (for WASM & Mini-Program JS smoke tests)
         uses: oven-sh/setup-bun@v2
 
-      - name: Install NSH 0.7.0 CLI
+      - name: Install NSH 0.10.0 CLI
         run: |
           mkdir -p "$HOME/.local/nsh"
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v0.7.0/nsh-macos-arm64.tar.gz" \
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-macos-arm64.tar.gz" \
             | tar -xz -C "$HOME/.local/nsh"
           echo "$HOME/.local/nsh/nsh/bin" >> "$GITHUB_PATH"
 

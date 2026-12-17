@@ -1,9 +1,9 @@
 {
   "name": "nsh-ghostty HarmonyOS",
   "id": "dev.nshghostty.harmonyos",
-  "version": "0.1.0",
+  "version": "0.10.0",
   "build": 1,
-  "nsh": ">=0.7.0",
+  "nsh": ">=0.10.0",
   "appearance": "system",
   "window": {
     "title": "nsh-ghostty HarmonyOS",
@@ -20,7 +20,7 @@
     "nsh-ghostty": {
       "path": "../.."
     },
-    "nsh-platform-harmonyos": "0.7.0"
+    "nsh-platform-harmonyos": "0.10.0"
   },
   "harmonyos": {
     "metadata": [

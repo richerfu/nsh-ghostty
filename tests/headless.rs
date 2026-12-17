@@ -132,7 +132,7 @@ fn ProvideContextFeedHarness(_props: ColsProps) -> impl IntoElement {
                     let Some(api) = term_ref.api::<TerminalApi>() else {
                         return;
                     };
-                    // Split UTF-8 mid-codepoint (using nsh-base 0.7 write_bytes) + split OSC title + BEL + 24-bit color + scrollback + alt-screen roundtrip
+                    // Split UTF-8 mid-codepoint (using nsh-base write_bytes) + split OSC title + BEL + 24-bit color + scrollback + alt-screen roundtrip
                     let utf8 = "你好".as_bytes();
                     api.write_bytes(b"");
                     api.write_bytes(&utf8[..2]);

@@ -3,11 +3,11 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/richerfu/nsh-ghostty/actions/workflows/ci.yml/badge.svg)](https://github.com/richerfu/nsh-ghostty/actions/workflows/ci.yml)
-[![NSH](https://img.shields.io/badge/NSH-0.7%2B-61afef)](https://nsh.dev)
+[![NSH](https://img.shields.io/badge/NSH-0.10%2B-61afef)](https://nsh.dev)
 [![libghostty-vt](https://img.shields.io/badge/libghostty--vt-1.0.1-7aa2f7)](https://ghostty.org)
 [![License](https://img.shields.io/badge/license-Apache--2.0-9ece6a)](LICENSE)
 
-`nsh-ghostty` brings Ghostty's official **`libghostty-vt` 1.0.1** terminal emulation engine to [Native Shell (NSH 0.7+)](https://nsh.dev) as a first-class **Rust + TSX `nshm`**. It pairs a multi-pass `wgpu` GPU renderer and NSH Canvas fallback with Color Emoji, OpenType programming ligatures, Kitty Graphics inline images, OSC 133 semantic prompts, and cross-platform surface adapters across desktop, mobile, HarmonyOS, Web, and Mini-Programs.
+`nsh-ghostty` brings Ghostty's official **`libghostty-vt` 1.0.1** terminal emulation engine to [Native Shell (NSH 0.10+)](https://nsh.dev) as a first-class **Rust + TSX `nshm`**. It pairs a multi-pass `wgpu` GPU renderer and NSH Canvas fallback with Color Emoji, OpenType programming ligatures, Kitty Graphics inline images, OSC 133 semantic prompts, and cross-platform surface adapters across desktop, mobile, HarmonyOS, Web, and Mini-Programs.
 
 ---
 
@@ -24,7 +24,7 @@
 
 ## Installation
 
-Requires **NSH 0.7.0+**.
+Requires **NSH 0.10.0+**.
 
 ```sh
 nsh add nsh-ghostty                            # from crates.io
@@ -36,12 +36,12 @@ In a pure Rust NSH app (`Cargo.toml`):
 
 ```toml
 [dependencies]
-nsh-ghostty = "0.1"
+nsh-ghostty = "0.10.0"
 # Features:
 #   default = ["gpu"]   # wgpu 29 Metal/Vulkan/DX12/GLES + swash ligatures + Color Emoji atlas
 #   pty                 # portable-pty non-blocking desktop PTY handle (GhosttyPty)
-# nsh-ghostty = { version = "0.1", features = ["pty"] }
-# nsh-ghostty = { version = "0.1", default-features = false } # minimal Canvas-only build
+# nsh-ghostty = { version = "0.10.0", features = ["pty"] }
+# nsh-ghostty = { version = "0.10.0", default-features = false } # minimal Canvas-only build
 ```
 
 ---
@@ -268,7 +268,7 @@ flowchart LR
 ### Project Structure
 
 ```text
-nsh.json                        nshm manifest ("nsh-ghostty" -> src/index.ts, nsh >=0.7.0)
+nsh.json                        nshm manifest ("nsh-ghostty" -> src/index.ts, nsh >=0.10.0)
 Cargo.toml                      Rust crate registering #[native_module("nsh-ghostty/native")]
 LICENSE / NOTICE / THIRD_PARTY_LICENSES.md
 native/src/
@@ -365,7 +365,7 @@ GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64" cargo check --lib --
 ./scripts/build-libghostty-android.sh
 GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-android-arm64-v8a" cargo check --lib --target aarch64-linux-android
 
-# NSH 0.7.0 TSX type-checks, headless E2E suites & native macOS app packaging
+# NSH 0.10.0 TSX type-checks, headless E2E suites & native macOS app packaging
 nsh check example && nsh test example/App.test.tsx
 nsh check examples/harmonyos && nsh test examples/harmonyos/App.test.tsx
 nsh check examples/macos && nsh test examples/macos/App.test.tsx
@@ -378,4 +378,4 @@ nsh run example
 ## License & Third-Party Attributions
 
 - Licensed under the **[Apache License, Version 2.0](LICENSE)** — see **[NOTICE](NOTICE)**.
-- Complete upstream license attributions (Ghostty / `libghostty-vt 1.0.1` MIT, `ghostty-vt` Apache-2.0/MIT, Native Shell `nsh 0.7.0` & `nsh-platform-harmonyos 0.7.0` Apache-2.0, `wgpu`, `swash`, `portable-pty`, etc.) are documented in **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.
+- Complete upstream license attributions (Ghostty / `libghostty-vt 1.0.1` MIT, `ghostty-vt` Apache-2.0/MIT, Native Shell `nsh 0.10.0` & `nsh-platform-harmonyos 0.10.0` Apache-2.0, `wgpu`, `swash`, `portable-pty`, etc.) are documented in **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.

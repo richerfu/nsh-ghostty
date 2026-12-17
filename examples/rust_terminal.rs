@@ -1,5 +1,5 @@
 //! Standalone Rust (RS) mode example demonstrating BOTH first-class `nsh-ghostty`
-//! integrations in pure Rust on NSH 0.7:
+//! integrations in pure Rust on NSH 0.10:
 //! 1. Native `ghostty_terminal()` fluent builder (GPU surface + Canvas fallback,
 //!    Color Emoji, OpenType ligatures, OSC 133 prompts, auto URLs, custom themes, CRT shader)
 //! 2. Drop-in `ghostty_provider().child(nsh_base::terminal())`

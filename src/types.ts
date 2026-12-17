@@ -260,7 +260,7 @@ export interface TerminalControllerOptions {
 
 /** Props for the high-level `<GhosttyTerminal>` TSX component. */
 export interface GhosttyTerminalProps
-  extends Omit<ComponentHostProps, "ref" | "onContextMenu"> {
+  extends Omit<ComponentHostProps, "ref" | "accessibilityLabel" | "onContextMenu"> {
   /** Optional reactive controller syncing events and forwarding imperative calls. */
   controller?: TerminalController;
   /** Imperative ref to the underlying native `<GhosttyTerminal>` instance. */

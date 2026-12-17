@@ -2,7 +2,7 @@
 
 [package]
 name = "nsh-ghostty"
-version = "0.1.0"
+version = "0.10.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/richerfu/nsh-ghostty"
@@ -42,8 +42,8 @@ gpu = [
 pty = ["dep:portable-pty"]
 
 [dependencies]
-nsh-core = "0.7.0"
-nsh-base = { version = "0.7.0", default-features = false, features = ["term"] }
+nsh-core = "0.10.0"
+nsh-base = { version = "0.10.0", default-features = false, features = ["term"] }
 serde_json = "1"
 unicode-width = "0.2"
 
@@ -58,13 +58,13 @@ fontdb = { version = "0.24", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-nsh-platform-harmonyos = { version = "0.7.0", default-features = false, optional = true }
+nsh-platform-harmonyos = { version = "0.10.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
 
 [dev-dependencies]
-nsh-core = { version = "0.7.0", features = ["declarations"] }
-nsh-engine = { version = "0.7.0", default-features = false }
-nsh-testing = { version = "0.7.0", default-features = false }
+nsh-core = { version = "0.10.0", features = ["declarations"] }
+nsh-engine = { version = "0.10.0", default-features = false }
+nsh-testing = { version = "0.10.0", default-features = false }
 
 [profile.dev]
 opt-level = 2

@@ -1,6 +1,6 @@
 # `nsh-ghostty` HarmonyOS Integration Example
 
-A real-device [Native Shell (NSH 0.7+)](https://github.com/longbridge/nsh) HarmonyOS / OpenHarmony integration showcase and 120Hz dual-path performance regression suite for [`nsh-ghostty`](https://github.com/richerfu/nsh-ghostty), powered by **zero-glue pure-Rust GPU surface registration** (`native/src/gpu/ohos_host.rs` + [`nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos)'s `register_gpu_surface` extension point).
+A real-device [Native Shell (NSH 0.10+)](https://github.com/longbridge/nsh) HarmonyOS / OpenHarmony integration showcase and 120Hz dual-path performance regression suite for [`nsh-ghostty`](https://github.com/richerfu/nsh-ghostty), powered by **zero-glue pure-Rust GPU surface registration** (`native/src/gpu/ohos_host.rs` + [`nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos)'s `register_gpu_surface` extension point).
 
 No C wrapper files, no ArkTS `BuilderNode` boilerplate, no `dlsym` shims, no secondary `.so`, and no post-build DevEco project patching are needed — `nsh-ghostty` auto-registers `"nsh-ghostty.surface"` directly inside `#[native_module("nsh-ghostty/native")]` on `target_env = "ohos"`.
 
@@ -27,14 +27,14 @@ No C wrapper files, no ArkTS `BuilderNode` boilerplate, no `dlsym` shims, no sec
 
 ## Prerequisites
 
-1. **NSH `0.7.0+`** and **Rust OHOS target**:
+1. **NSH `0.10.0+`** and **Rust OHOS target**:
    ```sh
    rustup target add aarch64-unknown-linux-ohos
    ```
 2. **Zig `0.17.x`** (to cross-compile official `libghostty-vt 1.0.1` into `libghostty-vt.a` via `scripts/build-libghostty-ohos.sh`).
 3. **DevEco Studio** (or OpenHarmony NDK API 20+ with `OHOS_NDK_HOME` and `hdc` / `hvigorw` / `ohpm`).
-4. **`nsh-platform-harmonyos` `0.7.0+`** from crates.io (with `register_gpu_surface` + cached 120Hz `CanvasView` support; declared in `examples/harmonyos/nsh.json`):
-   - Via NSH: `nsh add nsh-platform-harmonyos` (or `nsh add nsh-platform-harmonyos@0.7.0`)
+4. **`nsh-platform-harmonyos` `0.10.0+`** from crates.io (with `register_gpu_surface` + cached 120Hz `CanvasView` support; declared in `examples/harmonyos/nsh.json`):
+   - Via NSH: `nsh add nsh-platform-harmonyos` (or `nsh add nsh-platform-harmonyos@0.10.0`)
    - Or put a locally built `nsh-platform-harmonyos` binary on `PATH` (and optionally set `NSH_HARMONYOS_SOURCE=/path/to/nsh-platform-harmonyos`).
 
 ---
@@ -88,7 +88,7 @@ hdc -t <DEVICE_ID> shell aa start -b <YOUR_BUNDLE_NAME> -a EntryAbility
 ### 4. Run Automated Tests (`App.test.tsx`)
 
 ```sh
-# Headless on host (NSH 0.7.0+)
+# Headless on host (NSH 0.10.0+)
 nsh test examples/harmonyos/App.test.tsx
 
 # On a real HarmonyOS / OpenHarmony device

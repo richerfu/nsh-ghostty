@@ -244,6 +244,8 @@ open "examples/macos/.nsh/out/Ghostty NSH.app"
 | **微信 / 支付宝小程序** | 远端 `GhosttySession.gpuPacket()` 或 `ghostty-vt.wasm` | WebGL 2 GPU（`<canvas type="webgl2">`，`GHFR v2`） | 可直接导入示例见 [examples/miniprogram/](examples/miniprogram/) |
 | **Web（`wasm32`）** | 官方 `ghostty-vt.wasm`（`src/wasm/ghosttyWasm.ts`） | `WebGL2TerminalRenderer` / NSH Web Canvas | 浏览器 WASM + WebGL 2 |
 
+鸿蒙应用若未在项目中声明平台依赖，可用 `cargo binstall nsh-platform-harmonyos@0.10.0` 安装预编译 CLI。[鸿蒙示例](examples/harmonyos/README.md#prerequisites) 已在 `nsh.lock` 中锁定平台版本，无需额外安装。
+
 HarmonyOS、macOS Metal、小程序、WebGL 2 与自定义 `nshm` Surface 扩展指南请参阅 **[docs/platform-extension.md](docs/platform-extension.md)**。
 
 ---

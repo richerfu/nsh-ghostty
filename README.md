@@ -248,6 +248,8 @@ open "examples/macos/.nsh/out/Ghostty NSH.app"
 | **Mini-Programs** (WeChat / Alipay)      | Remote `GhosttySession.gpuPacket()` or `ghostty-vt.wasm`                                                | WebGL 2 GPU (`<canvas type="webgl2">`, `GHFR v2`)                                                                    | Ready-to-import demo in [examples/miniprogram/](examples/miniprogram/)                                          |
 | **Web (`wasm32`)**                       | Official `ghostty-vt.wasm` (`src/wasm/ghosttyWasm.ts`)                                                  | `WebGL2TerminalRenderer` / NSH Web Canvas                                                                            | Browser WASM + WebGL 2                                                                                          |
 
+For HarmonyOS apps without a project-level platform dependency, install the prebuilt CLI with `cargo binstall nsh-platform-harmonyos@0.10.0`. The [HarmonyOS example](examples/harmonyos/README.md#prerequisites) already pins its platform in `nsh.lock`.
+
 See **[docs/platform-extension.md](docs/platform-extension.md)** for HarmonyOS, macOS Metal, Mini-Program, WebGL 2, and custom `nshm` surface integration details.
 
 ---

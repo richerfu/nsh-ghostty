@@ -33,9 +33,15 @@ No C wrapper files, no ArkTS `BuilderNode` boilerplate, no `dlsym` shims, no sec
    ```
 2. **Zig `0.17.x`** (to cross-compile official `libghostty-vt 1.0.1` into `libghostty-vt.a` via `scripts/build-libghostty-ohos.sh`).
 3. **DevEco Studio** (or OpenHarmony NDK API 20+ with `OHOS_NDK_HOME` and `hdc` / `hvigorw` / `ohpm`).
-4. **`nsh-platform-harmonyos` `0.10.0+`** from crates.io (with `register_gpu_surface` + cached 120Hz `CanvasView` support; declared in `examples/harmonyos/nsh.json`):
-   - Via NSH: `nsh add nsh-platform-harmonyos` (or `nsh add nsh-platform-harmonyos@0.10.0`)
-   - Or put a locally built `nsh-platform-harmonyos` binary on `PATH` (and optionally set `NSH_HARMONYOS_SOURCE=/path/to/nsh-platform-harmonyos`).
+4. **`nsh-platform-harmonyos` 0.10.0**. This example already declares the platform in `nsh.json` and pins it in `nsh.lock`. NSH prefers the app's platform over a CLI on `PATH`.
+
+   For apps without a platform dependency, [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) can install the prebuilt CLI on `PATH`.
+
+   ```sh
+   cargo binstall nsh-platform-harmonyos@0.10.0
+   ```
+
+   To pin the platform in another app instead, run `nsh add nsh-platform-harmonyos@0.10.0` in that app's directory. For local backend development, set `NSH_HARMONYOS_SOURCE=/path/to/nsh-platform-harmonyos`.
 
 ---
 

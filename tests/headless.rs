@@ -11,7 +11,7 @@ use nsh_core::{
     element::{Root, measure_text},
     prelude::*,
 };
-use nsh_engine::EngineConfig;
+use nsh_engine::{Clock, EngineConfig};
 use nsh_ghostty::*;
 use nsh_testing::Headless;
 
@@ -91,16 +91,33 @@ fn ProviderDraggedHarness(_props: ColsProps) -> impl IntoElement {
     )
 }
 
-#[test]
-fn ghostty_provider_drag_resize_debounces_to_settled_size() {
+fn assert_debounced_drag(root: Root) {
     let config = EngineConfig {
         viewport: Size::new(px(1200.0), px(800.0)),
-        ..EngineConfig::new(Root::new::<ProviderDraggedHarness>(|| ColsProps {
-            cols: 80,
-        }))
+        clock: Clock::manual(std::time::SystemTime::UNIX_EPOCH),
+        ..EngineConfig::new(root)
     };
     let mut app = Headless::start(config).expect("engine starts");
-    app.wait_for("text:Sizes 80x24, 90x24").unwrap();
+    // A slow render on CI must not turn a 10 ms drag step into an 80 ms pause.
+    app.pause_clock().unwrap();
+    app.first_render().unwrap();
+    for _ in 0..10 {
+        app.run_for(Duration::from_millis(10)).unwrap();
+    }
+    assert!(app.shows("Sizes 80x24"), "{:?}", app.screen().texts());
+    app.run_for(Duration::from_millis(100)).unwrap();
+    assert!(
+        app.shows("Sizes 80x24, 90x24"),
+        "{:?}",
+        app.screen().texts()
+    );
+}
+
+#[test]
+fn ghostty_provider_drag_resize_debounces_to_settled_size() {
+    assert_debounced_drag(Root::new::<ProviderDraggedHarness>(|| ColsProps {
+        cols: 80,
+    }));
 }
 
 #[component]
@@ -132,7 +149,7 @@ fn ProvideContextFeedHarness(_props: ColsProps) -> impl IntoElement {
                     let Some(api) = term_ref.api::<TerminalApi>() else {
                         return;
                     };
-                    // Split UTF-8 mid-codepoint (using nsh-base 0.7 write_bytes) + split OSC title + BEL + 24-bit color + scrollback + alt-screen roundtrip
+                    // Split UTF-8 mid-codepoint (using nsh-base write_bytes) + split OSC title + BEL + 24-bit color + scrollback + alt-screen roundtrip
                     let utf8 = "你好".as_bytes();
                     api.write_bytes(b"");
                     api.write_bytes(&utf8[..2]);
@@ -268,12 +285,7 @@ fn NativeDraggedHarness(_props: ColsProps) -> impl IntoElement {
 
 #[test]
 fn ghostty_terminal_drag_resize_debounces_to_settled_size() {
-    let config = EngineConfig {
-        viewport: Size::new(px(1200.0), px(800.0)),
-        ..EngineConfig::new(Root::new::<NativeDraggedHarness>(|| ColsProps { cols: 80 }))
-    };
-    let mut app = Headless::start(config).expect("engine starts");
-    app.wait_for("text:Sizes 80x24, 90x24").unwrap();
+    assert_debounced_drag(Root::new::<NativeDraggedHarness>(|| ColsProps { cols: 80 }));
 }
 
 #[component]

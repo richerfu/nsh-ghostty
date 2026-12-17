@@ -3,11 +3,11 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/richerfu/nsh-ghostty/actions/workflows/ci.yml/badge.svg)](https://github.com/richerfu/nsh-ghostty/actions/workflows/ci.yml)
-[![NSH](https://img.shields.io/badge/NSH-0.7%2B-61afef)](https://nsh.dev)
+[![NSH](https://img.shields.io/badge/NSH-0.10%2B-61afef)](https://nsh.dev)
 [![libghostty-vt](https://img.shields.io/badge/libghostty--vt-1.0.1-7aa2f7)](https://ghostty.org)
 [![License](https://img.shields.io/badge/license-Apache--2.0-9ece6a)](LICENSE)
 
-`nsh-ghostty` 为 [Native Shell (NSH 0.7+)](https://nsh.dev) 接入 Ghostty 官方 **`libghostty-vt` 1.0.1** 终端引擎，提供 **Rust + TSX 一等支持的 `nshm` 组件**。内置多 Pass `wgpu` GPU 渲染管线与 NSH Canvas 备选路径，支持彩色 Emoji、OpenType 编程连字、Kitty Graphics 内联图像、OSC 133 语义提示符，并覆盖桌面端、移动端、鸿蒙 HarmonyOS、Web 与小程序等多平台渲染。
+`nsh-ghostty` 为 [Native Shell (NSH 0.10+)](https://nsh.dev) 接入 Ghostty 官方 **`libghostty-vt` 1.0.1** 终端引擎，提供 **Rust + TSX 一等支持的 `nshm` 组件**。内置多 Pass `wgpu` GPU 渲染管线与 NSH Canvas 备选路径，支持彩色 Emoji、OpenType 编程连字、Kitty Graphics 内联图像、OSC 133 语义提示符，并覆盖桌面端、移动端、鸿蒙 HarmonyOS、Web 与小程序等多平台渲染。
 
 ---
 
@@ -24,7 +24,7 @@
 
 ## 安装
 
-需要 **NSH 0.7.0+**。
+需要 **NSH 0.10.0+**。
 
 ```sh
 nsh add nsh-ghostty                        # 从 crates.io 安装
@@ -36,12 +36,12 @@ nsh add --path ../nsh-ghostty              # 本地路径开发
 
 ```toml
 [dependencies]
-nsh-ghostty = "0.1"
+nsh-ghostty = "0.10.0"
 # 可选特性：
 #   default = ["gpu"]   # 启用 wgpu 29 Metal/Vulkan/DX12/GLES + swash 连字 + 彩色 Emoji 图集
 #   pty                 # 启用 portable-pty 桌面本地伪终端（GhosttyPty）
-# nsh-ghostty = { version = "0.1", features = ["pty"] }
-# nsh-ghostty = { version = "0.1", default-features = false } # 仅保留 Canvas 最小构建
+# nsh-ghostty = { version = "0.10.0", features = ["pty"] }
+# nsh-ghostty = { version = "0.10.0", default-features = false } # 仅保留 Canvas 最小构建
 ```
 
 ---
@@ -244,6 +244,8 @@ open "examples/macos/.nsh/out/Ghostty NSH.app"
 | **微信 / 支付宝小程序** | 远端 `GhosttySession.gpuPacket()` 或 `ghostty-vt.wasm` | WebGL 2 GPU（`<canvas type="webgl2">`，`GHFR v2`） | 可直接导入示例见 [examples/miniprogram/](examples/miniprogram/) |
 | **Web（`wasm32`）** | 官方 `ghostty-vt.wasm`（`src/wasm/ghosttyWasm.ts`） | `WebGL2TerminalRenderer` / NSH Web Canvas | 浏览器 WASM + WebGL 2 |
 
+鸿蒙应用若未在项目中声明平台依赖，可用 `cargo binstall nsh-platform-harmonyos@0.10.0` 安装预编译 CLI。[鸿蒙示例](examples/harmonyos/README.md#prerequisites) 已在 `nsh.lock` 中锁定平台版本，无需额外安装。
+
 HarmonyOS、macOS Metal、小程序、WebGL 2 与自定义 `nshm` Surface 扩展指南请参阅 **[docs/platform-extension.md](docs/platform-extension.md)**。
 
 ---
@@ -264,7 +266,7 @@ flowchart LR
 ### 目录结构
 
 ```text
-nsh.json                        nshm 清单（"nsh-ghostty" -> src/index.ts，要求 nsh >=0.7.0）
+nsh.json                        nshm 清单（"nsh-ghostty" -> src/index.ts，要求 nsh >=0.10.0）
 Cargo.toml                      注册 #[native_module("nsh-ghostty/native")] 的 Rust Crate
 LICENSE / NOTICE / THIRD_PARTY_LICENSES.md
 native/src/
@@ -361,7 +363,7 @@ GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-ohos-arm64" cargo check --lib --
 ./scripts/build-libghostty-android.sh
 GHOSTTY_VT_LIB_DIR="$(pwd)/target/libghostty-vt-android-arm64-v8a" cargo check --lib --target aarch64-linux-android
 
-# NSH 0.7.0 TSX 类型检查、无头 E2E 测试与 macOS 原生应用打包
+# NSH 0.10.0 TSX 类型检查、无头 E2E 测试与 macOS 原生应用打包
 nsh check example && nsh test example/App.test.tsx
 nsh check examples/harmonyos && nsh test examples/harmonyos/App.test.tsx
 nsh check examples/macos && nsh test examples/macos/App.test.tsx
@@ -374,4 +376,4 @@ nsh run example
 ## 开源许可与第三方致谢
 
 - 本项目采用 **[Apache License 2.0](LICENSE)** 协议开源，详见 **[NOTICE](NOTICE)**。
-- 完整的上游开源组件与许可证归属（Ghostty / `libghostty-vt 1.0.1` MIT、`ghostty-vt` Apache-2.0/MIT、Native Shell `nsh 0.7.0` 与 `nsh-platform-harmonyos 0.7.0` Apache-2.0、`wgpu`、`swash`、`portable-pty` 等）均列于 **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**。
+- 完整的上游开源组件与许可证归属（Ghostty / `libghostty-vt 1.0.1` MIT、`ghostty-vt` Apache-2.0/MIT、Native Shell `nsh 0.10.0` 与 `nsh-platform-harmonyos 0.10.0` Apache-2.0、`wgpu`、`swash`、`portable-pty` 等）均列于 **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**。

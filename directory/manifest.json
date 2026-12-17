@@ -2,7 +2,7 @@
   "id": "nsh-ghostty",
   "name": "nsh-ghostty",
   "author": "richerfu",
-  "description": "An nshm for Native Shell 0.7+: install with nsh add nsh-ghostty. Ghostty's official libghostty-vt 1.0.1 terminal engine with a 120Hz wgpu GPU renderer (Metal/Vulkan/DX12/GLES), Color Emoji RGBA atlas, OpenType ligatures, 3-layer Kitty Graphics inline images, OSC 133 semantic prompts, auto URL/file-path detection, custom runtime themes & WGSL post-process shaders, GHFR v2 binary GPU packets + C-ABI + HarmonyOS 120Hz XComponent + WeChat Mini-Program + WebAssembly (ghostty-vt.wasm) adapters, and drop-in <GhosttyProvider>.",
+  "description": "An nshm for Native Shell 0.10+: install with nsh add nsh-ghostty. Ghostty's official libghostty-vt 1.0.1 terminal engine with a 120Hz wgpu GPU renderer (Metal/Vulkan/DX12/GLES), Color Emoji RGBA atlas, OpenType ligatures, 3-layer Kitty Graphics inline images, OSC 133 semantic prompts, auto URL/file-path detection, custom runtime themes & WGSL post-process shaders, GHFR v2 binary GPU packets + C-ABI + HarmonyOS 120Hz XComponent + WeChat Mini-Program + WebAssembly (ghostty-vt.wasm) adapters, and drop-in <GhosttyProvider>.",
   "category": "component",
   "source": "https://github.com/richerfu/nsh-ghostty",
   "website": "https://github.com/richerfu/nsh-ghostty",

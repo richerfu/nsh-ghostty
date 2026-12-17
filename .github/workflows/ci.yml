@@ -9,6 +9,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  ZIG_VERSION: "0.17.0"
 
 jobs:
   rust-host:
@@ -25,6 +26,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Install Zig for libghostty-vt source builds
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Install headless Vulkan and test fonts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers fonts-noto-color-emoji fonts-noto-cjk
 
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
@@ -49,7 +62,7 @@ jobs:
         run: cargo clippy --manifest-path examples/macos/native/Cargo.toml --all-targets -- -D warnings
 
       - name: Test (default gpu)
-        run: cargo test
+        run: cargo test -- --show-output
 
       - name: Test (--no-default-features)
         run: cargo test --no-default-features
@@ -89,10 +102,10 @@ jobs:
       - name: Check wasm32-unknown-unknown (--no-default-features)
         run: cargo check --lib --target wasm32-unknown-unknown --no-default-features
 
-      - name: Install Zig 0.17.0 (for cross-compiling libghostty-vt 1.0.1)
+      - name: Install Zig for cross-compiling libghostty-vt
         uses: mlugg/setup-zig@v2
         with:
-          version: "0.17.0"
+          version: ${{ env.ZIG_VERSION }}
 
       - name: Cache cross-compiled libghostty-vt 1.0.1 (OHOS arm64)
         id: cache-libghostty-ohos
@@ -139,6 +152,9 @@ jobs:
   nsh-tsx-and-web:
     name: NSH TSX, WASM & Mini-Program (macOS)
     runs-on: macos-latest
+    env:
+      # Reuse dependencies across the three generated NSH workspaces.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
@@ -151,10 +167,10 @@ jobs:
       - name: Install Bun (for WASM & Mini-Program JS smoke tests)
         uses: oven-sh/setup-bun@v2
 
-      - name: Install NSH 0.7.0 CLI
+      - name: Install NSH 0.10.0 CLI
         run: |
           mkdir -p "$HOME/.local/nsh"
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v0.7.0/nsh-macos-arm64.tar.gz" \
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-macos-arm64.tar.gz" \
             | tar -xz -C "$HOME/.local/nsh"
           echo "$HOME/.local/nsh/nsh/bin" >> "$GITHUB_PATH"
 

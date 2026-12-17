@@ -2500,12 +2500,7 @@ mod tests {
         );
         assert_eq!(bench.frames, 120);
         assert_eq!(bench.draw_calls_per_frame, 2);
-        assert!(
-            bench.p95_ms < 8.33,
-            "120Hz GPU p95 {:.3}ms exceeded 8.33ms budget on {}",
-            bench.p95_ms,
-            bench.adapter_name
-        );
+        crate::gpu::test_timing::assert_gpu_p95(&renderer.adapter_info(), bench.p95_ms, 8.33);
     }
 
     #[test]

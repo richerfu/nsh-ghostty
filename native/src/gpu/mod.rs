@@ -34,6 +34,8 @@ pub mod ohos_host;
 pub mod shaper;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub mod surfaces;
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
+mod test_timing;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub mod wgpu_renderer;
 

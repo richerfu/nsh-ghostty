@@ -5,6 +5,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[path = "../native/src/gpu/test_timing.rs"]
+mod test_timing;
+
 use nsh_core::canvas::CanvasOp;
 use nsh_ghostty::gpu::{GpuMetrics, GpuOverlay, build_gpu_scene, decode_packet, encode_packet};
 use nsh_ghostty::{
@@ -384,10 +388,7 @@ fn perf_120hz_ligatures_color_emoji_and_kitty_graphics() {
             "[perf] Real GPU Ligatures+Emoji+KittyImg ({} / {}) x60 frames: avg={gpu_avg} us, p95={gpu_p95} us | draw_calls={last_calls}",
             warm.backend_name, warm.adapter_name
         );
-        assert!(
-            gpu_p95 < 16_667,
-            "GPU ligatures+emoji+kitty p95 exceeded ceiling: {gpu_p95} us"
-        );
+        test_timing::assert_gpu_p95(&renderer.adapter_info(), gpu_p95 as f64 / 1000.0, 16.667);
     }
 }
 
@@ -453,8 +454,5 @@ fn perf_real_metal_wgpu_120hz_frame_pacing() {
         warm.backend_name, warm.adapter_name
     );
 
-    assert!(
-        p95_us < 16_667,
-        "GPU render+readback p95 exceeded 60Hz ceiling (16.6ms): {p95_us} us"
-    );
+    test_timing::assert_gpu_p95(&renderer.adapter_info(), p95_us as f64 / 1000.0, 16.667);
 }

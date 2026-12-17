@@ -1243,25 +1243,38 @@ fn osc52_clipboard_read_gating_base64_reply_and_session_capabilities() {
 fn ghostty_pty_spawns_shell_and_streams_output_non_blocking() {
     use std::time::{Duration, Instant};
 
-    // Hold the slave open on `read` until `pty.kill()` so macOS XNU BSD PTYs never
-    // flush unread output when a short-lived child closes the slave immediately.
+    // Keep the shell alive until the reader has drained the marker.
+    #[cfg(windows)]
+    let (shell, args) = (
+        "cmd.exe",
+        vec!["/D", "/K", "echo", "GHOSTTY_PTY_INTEGRATION_OK"],
+    );
+    #[cfg(not(windows))]
+    let (shell, args) = (
+        "/bin/sh",
+        vec!["-c", "printf 'GHOSTTY_PTY_INTEGRATION_OK\\n'; read _"],
+    );
     let mut pty = nsh_ghostty::GhosttyPty::spawn(
-        "/bin/sh".to_owned(),
-        vec![
-            "-c".to_owned(),
-            "printf 'GHOSTTY_PTY_INTEGRATION_OK\\n'; read _".to_owned(),
-        ],
+        shell.to_owned(),
+        args.into_iter().map(str::to_owned).collect(),
         80,
         24,
         None,
     )
-    .expect("spawn /bin/sh PTY");
+    .expect("spawn shell in PTY");
 
+    let mut terminal = engine(80, 24);
     let mut collected = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let chunk = pty.read();
         if !chunk.is_empty() {
+            // ConPTY asks for the initial cursor position before starting the shell.
+            for event in terminal.feed(&chunk) {
+                if let GhosttyEvent::PtyWrite(reply) = event {
+                    pty.write(reply);
+                }
+            }
             collected.extend_from_slice(&chunk);
             if String::from_utf8_lossy(&collected).contains("GHOSTTY_PTY_INTEGRATION_OK") {
                 break;

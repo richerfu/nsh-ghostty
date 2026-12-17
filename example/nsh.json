@@ -1,9 +1,9 @@
 {
   "name": "nsh-ghostty example",
   "id": "dev.nshghostty.example",
-  "version": "0.1.0",
+  "version": "0.10.0",
   "build": 1,
-  "nsh": ">=0.7.0",
+  "nsh": ">=0.10.0",
   "window": {
     "title": "nsh-ghostty",
     "defaultSize": {
